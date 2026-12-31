@@ -1,0 +1,14 @@
+namespace blood_chain
+
+pub service Signatures {
+    fn verify(pk: str, signature: str, message: str) -> bool
+}
+
+pub layer Signatures.MLDSA65: Signatures {
+    fn verify(pk: str, signature: str, message: str) -> bool {
+        if pk.len() != 3904 || signature.len() != 6618 { return false }
+        let key = std.enc.hex_decode_vec(pk) ?? Vec<u8>.new()
+        let sig = std.enc.hex_decode_vec(signature) ?? Vec<u8>.new()
+        dsa_verify(key,message,sig)
+    }
+}

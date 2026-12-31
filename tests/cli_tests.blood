@@ -1,0 +1,26 @@
+namespace blood_chain
+
+test "localized command help" {
+    assert help_text(false,false,false).contains("Кошелёк")
+    assert help_text(true,false,false).contains("Wallet")
+    assert help_text(true,true,false).contains("wallet send")
+    assert !help_text(false,true,false).contains("replay GENESIS")
+    assert tr(true,"да","yes") == "yes"
+    assert tr(false,"да","yes") == "да"
+}
+
+
+test "user path preserves entries and handles repeat installs" {
+    assert append_path("","C:\\App") == "C:\\App"
+    assert append_path("%TOOLS%;D:\\My Tools;","C:\\App") == "%TOOLS%;D:\\My Tools;C:\\App"
+    assert append_path("D:\\a;C:\\app\\","C:\\App") == "D:\\a;C:\\app\\"
+    assert append_path("D:\\a;C:\\App","C:\\App") == "D:\\a;C:\\App"
+}
+
+test "localized status and terminal colors" {
+    assert help_text(false,false,false).contains("В разработке")
+    assert help_text(true,false,false).contains("In development")
+    assert !help_text(true,false,false).contains("\x1b")
+    assert help_text(false,false,true).contains("\x1b[1;91m")
+    assert red("CLI",true).ends_with("\x1b[0m")
+}

@@ -1,0 +1,12 @@
+Package {
+    name: "blood_chain"
+    version: "0.5.1"
+    entry: "blood_chain.main"
+    caps: [.Clock, .Random, .Tty, .Fs, .Env, .Stdio]
+    ffi: Ffi {
+        symbols: ["GetModuleFileNameW", "RegGetValueW", "RegSetKeyValueW", "SendMessageTimeoutW", "GetStdHandle", "GetConsoleMode", "SetConsoleMode"]
+        windows: Link { libs: ["advapi32", "user32"] }
+    }
+}
+
+

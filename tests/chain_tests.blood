@@ -1,0 +1,152 @@
+namespace blood_chain
+
+priv const TEST_NET: str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+
+test "canonical genesis and empty chain" {
+    provide { std.sys.Host, Signatures.MLDSA65, BlockHash.Native } {
+        let chain = Vec<Block>.new()
+        assert !validate_chain(chain, TEST_NET)
+        let first = create_genesis(TEST_NET)
+        assert first.hash == "d09a734b7a49da85ebe978d40a33a9be292effca73a715720ba80dd97874c3a1"
+        chain.push(move first)
+        assert validate_chain(chain, TEST_NET)
+    }
+}
+
+test "three blocks with UTF8 data" {
+    provide { std.sys.Host, Signatures.MLDSA65, BlockHash.Native } {
+        let chain = Vec<Block>.new()
+        chain.push(create_genesis(TEST_NET))
+        let b = create_block(chain[0], "Первый блок", Vec<Tx>.new())?
+        add_block(mut chain, TEST_NET, move b)?
+        let c = create_block(chain[1], "Второй блок", Vec<Tx>.new())?
+        add_block(mut chain, TEST_NET, move c)?
+        assert chain.len() == 3
+        assert chain[2].height == 2
+        assert chain[2].parent == chain[1].hash
+        assert validate_chain(chain, TEST_NET)
+    }
+}
+
+test "altered genesis even after rehash" {
+    provide { std.sys.Host, Signatures.MLDSA65, BlockHash.Native } {
+        let first = create_genesis(TEST_NET)
+        first.data = "other"
+        first.hash = calculate_hash(first)
+        let chain = Vec<Block>.new()
+        chain.push(move first)
+        assert !validate_chain(chain, TEST_NET)
+    }
+}
+
+test "tampered payload and broken link" {
+    provide { std.sys.Host, Signatures.MLDSA65, BlockHash.Native } {
+        let chain = Vec<Block>.new()
+        chain.push(create_genesis(TEST_NET))
+        let b = create_block(chain[0], "A", Vec<Tx>.new())?
+        let c = create_block(b, "B", Vec<Tx>.new())?
+        chain.push(move b)
+        chain.push(move c)
+        chain[1].data = "X"
+        assert !validate_chain(chain, TEST_NET)
+        let changed = calculate_hash(chain[1])
+        chain[1].hash = move changed
+        assert !validate_chain(chain, TEST_NET)
+    }
+}
+
+test "wrong hash leaves chain unchanged" {
+    provide { std.sys.Host, Signatures.MLDSA65, BlockHash.Native } {
+        let chain = Vec<Block>.new()
+        chain.push(create_genesis(TEST_NET))
+        let b = create_block(chain[0], "A", Vec<Tx>.new())?
+        b.data = "B"
+        let result = try add_block(mut chain, TEST_NET, move b)
+        assert result.is_err()
+        assert chain.len() == 1
+        assert validate_chain(chain, TEST_NET)
+    }
+}
+
+test "wrong parent with matching hash" {
+    provide { std.sys.Host, Signatures.MLDSA65, BlockHash.Native } {
+        let chain = Vec<Block>.new()
+        chain.push(create_genesis(TEST_NET))
+        let b = create_block(chain[0], "A", Vec<Tx>.new())?
+        b.parent = chain[0].parent.clone()
+        b.hash = calculate_hash(b)
+        let result = try add_block(mut chain, TEST_NET, move b)
+        assert result.is_err()
+        assert chain.len() == 1
+    }
+}
+
+test "wrong height with matching hash" {
+    provide { std.sys.Host, Signatures.MLDSA65, BlockHash.Native } {
+        let chain = Vec<Block>.new()
+        chain.push(create_genesis(TEST_NET))
+        let b = create_block(chain[0], "A", Vec<Tx>.new())?
+        b.height = 9
+        b.hash = calculate_hash(b)
+        let result = try add_block(mut chain, TEST_NET, move b)
+        assert result.is_err()
+        assert chain.len() == 1
+    }
+}
+
+test "height overflow" {
+    provide { std.sys.Host, Signatures.MLDSA65, BlockHash.Native } {
+        let first = create_genesis(TEST_NET)
+        first.height = std.u64.MAX
+        let result = try create_block(first, "X", Vec<Tx>.new())
+        assert result.is_err()
+    }
+}
+
+test "refuse extension of corrupt history" {
+    provide { std.sys.Host, Signatures.MLDSA65, BlockHash.Native } {
+        let chain = Vec<Block>.new()
+        chain.push(create_genesis(TEST_NET))
+        let b = create_block(chain[0], "A", Vec<Tx>.new())?
+        chain.push(move b)
+        chain[1].data = "changed"
+        let c = create_block(chain[1], "B", Vec<Tx>.new())?
+        let result = try add_block(mut chain, TEST_NET, move c)
+        assert result.is_err()
+        assert chain.len() == 2
+    }
+}
+
+test "empty chain requires explicit genesis" {
+    provide { std.sys.Host, Signatures.MLDSA65, BlockHash.Native } {
+        let chain = Vec<Block>.new()
+        let result = try add_block(mut chain, TEST_NET, create_genesis(TEST_NET))
+        assert result.is_err()
+        assert chain.is_empty()
+    }
+}
+
+priv layer BlockHash.Streaming: BlockHash {
+    fn sha256(data: [u8]) -> [u8; 32] {
+        let h = std.crypto.Sha256.new()
+        let mid = data.len() / 2
+        h.update(data[..mid])
+        h.update(data[mid..])
+        h.finish()
+    }
+}
+
+test "native blocks validate with streaming SHA256" {
+    let chain = Vec<Block>.new()
+    provide { std.sys.Host, Signatures.MLDSA65, BlockHash.Native } {
+        chain.push(create_genesis(TEST_NET))
+        let next = create_block(chain[0], "Проверка SHA-256", Vec<Tx>.new())?
+        add_block(mut chain, TEST_NET, move next)?
+    }
+    provide { std.sys.Host, Signatures.MLDSA65, BlockHash.Streaming } {
+        assert validate_chain(chain, TEST_NET)
+        assert calculate_hash(chain[1]) == chain[1].hash
+    }
+}
+
+

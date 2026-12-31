@@ -1,0 +1,84 @@
+namespace blood_chain
+
+priv fn describe_tx(tx: Tx, height: u64, en: bool) -> str needs { BlockHash } {
+    let id = tx_id(tx)
+    tr(en,
+        "  tx $id\n  Блок #$height   сумма = ${tx.amount}   nonce = ${tx.nonce}\n  От:   ${tx.sender}\n  Кому: ${tx.recipient}\n",
+        "  tx $id\n  Block #$height   amount = ${tx.amount}   nonce = ${tx.nonce}\n  From: ${tx.sender}\n  To:   ${tx.recipient}\n")
+}
+
+priv fn query(db: LedgerFile, state: Map<str, Account>, op: str, key: str, en: bool)
+    -> str needs { BlockHash } fails { NodeError, ChainError } {
+    if op == "block" {
+        let parsed: Option<u64> = try std.num.parse_u64(key)
+        let .Some(h) = parsed else { fail .BadHeight }
+        if h >= db.blocks.len() { fail .MissingBlock }
+        let block = db.blocks[h]
+        let text = tr(en,
+            "  Блок #$h\n  Хеш: ${block.hash}\n  Родитель: ${block.parent}\n  Переводов: ${block.txs.len()}\n",
+            "  Block #$h\n  Hash: ${block.hash}\n  Parent: ${block.parent}\n  Payments: ${block.txs.len()}\n")
+        if h == 0 { text.push("  Genesis: ${db.network} (+100)\n") }
+        for tx in block.txs { text.push(describe_tx(tx,h,en)) }
+        return text
+    }
+    if op == "tx" {
+        if !is_address(key) { fail .BadId }
+        for block in db.blocks {
+            for tx in block.txs {
+                if tx_id(tx) == key {
+                    let info = describe_tx(tx,block.height,en)
+                    return "${info}  ${tr(en,"Хеш блока","Block hash")}: ${block.hash}\n  ML-DSA-65: OK\n"
+                }
+            }
+        }
+        fail .MissingTx
+    }
+    if !is_address(key) { fail .InvalidAddress }
+    let a = account(state,key)
+    if op == "balance" {
+        return tr(en,
+            "  $key\n  Баланс: ${a.balance}\n  Следующий nonce: ${a.nonce}\n",
+            "  $key\n  Balance: ${a.balance}\n  Next nonce: ${a.nonce}\n")
+    }
+    let text = ""
+    if key == db.network { text.push("  #0   +100   Genesis\n") }
+    for block in db.blocks {
+        for tx in block.txs {
+            if tx.sender == key || tx.recipient == key {
+                let sign = if key == tx.sender { "-" } else { "+" }
+                let peer = if key == tx.sender { tx.recipient.clone() } else { tx.sender.clone() }
+                text.push("  #${block.height}   ${sign}${tx.amount}   $peer\n    tx ${tx_id(tx)}\n")
+            }
+        }
+    }
+    if text.is_empty() { return tr(en,"  Операций нет.\n","  No activity.\n") }
+    text
+}
+
+priv fn node_cli(args: Vec<str>, en: bool, color: bool)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Tty, std.sys.Random, BlockHash, Signatures }
+    fails { NodeError, ChainError, WalletError, std.sys.IoError, std.os.Errno, std.Malformed, std.json.Bad } {
+    let home = node_home()?
+    let file = "${home}\\chain.json"
+    let op = args[0].clone()
+    if op == "init" { return initialize(home,file,args,en)? }
+    if op == "start" { return start_node(home,file,args,en)? }
+    if args.len() != (if op == "status" { 1 } else { 2 }) { fail .Usage }
+    let db = load_ledger(file)?
+    let state = replay(db.blocks,db.network)?
+    if op == "status" {
+        let active = writer_active(file)?
+        let label = if active { tr(en,"запущен","running") } else { tr(en,"остановлен","stopped") }
+        let height = db.blocks.len()-1
+        let tip = db.blocks[height].hash.clone()
+        let count: u64 = 0
+        for block in db.blocks { count += block.txs.len() }
+        std.sys.Stdio.write_out(banner(en,color))?
+        std.sys.Stdio.write_out(tr(en,
+            "  Узел: $label\n  Сеть: ${db.network}\n  Высота: $height   Блоков: ${db.blocks.len()}   Переводов: $count\n  Последний хеш: $tip\n  Данные: $home\n  История проверена\n",
+            "  Node: $label\n  Network: ${db.network}\n  Height: $height   Blocks: ${db.blocks.len()}   Payments: $count\n  Tip hash: $tip\n  Data: $home\n  Replay OK\n"))?
+        return
+    }
+    std.sys.Stdio.write_out(query(db,state,op,args[1],en)?)?
+}
+

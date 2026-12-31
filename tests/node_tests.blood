@@ -1,0 +1,63 @@
+namespace blood_chain
+
+test "node persists signed transfer and answers all queries" {
+    provide { std.sys.Host, BlockHash.Native, Signatures.MLDSA65 } {
+        let tx = demo_tx()?
+        let db = initial_ledger(tx.network)?
+        let state = replay(db.blocks,db.network)?
+        let id = tx_id(tx)
+        extend(mut db,mut state,tx.clone())?
+        let saved = std.json.encode(db)
+        let copy = std.json.decode<LedgerFile>(saved)?
+        assert db == copy
+        let recovered = replay(copy.blocks,copy.network)?
+        assert query(copy,recovered,"balance",tx.sender,true)?.contains("Balance: 75")
+        assert query(copy,recovered,"balance",tx.recipient,false)?.contains("Баланс: 25")
+        assert query(copy,recovered,"history",tx.sender,true)?.contains("-25")
+        assert query(copy,recovered,"history",tx.recipient,true)?.contains("+25")
+        assert query(copy,recovered,"block","0",true)?.contains("Genesis")
+        assert query(copy,recovered,"block","1",true)?.contains(id)
+        assert query(copy,recovered,"tx",id,true)?.contains(tx.recipient)
+        assert query(copy,recovered,"tx",id,false)?.contains("Блок #1")
+    }
+}
+
+test "node missing entries and empty history" {
+    provide { BlockHash.Native, Signatures.MLDSA65 } {
+        let db = initial_ledger(TEST_NET)?
+        let state = replay(db.blocks,db.network)?
+        let other = db.blocks[0].parent.clone()
+        assert query(db,state,"history",other,true)?.contains("No activity")
+        let missing: Option<str> = try query(db,state,"tx",other,true)
+        let future: Option<str> = try query(db,state,"block","1",true)
+        let bad: Option<str> = try query(db,state,"block","-1",true)
+        assert missing.is_none() && future.is_none() && bad.is_none()
+    }
+}
+
+test "node rejects duplicate and modified on disk data" {
+    provide { std.sys.Host, BlockHash.Native, Signatures.MLDSA65 } {
+        let tx = demo_tx()?
+        let db = initial_ledger(tx.network)?
+        let state = replay(db.blocks,db.network)?
+        extend(mut db,mut state,tx.clone())?
+        let again = try extend(mut db,mut state,tx.clone())
+        assert again is .Err(.WrongNonce)
+        assert db.blocks.len() == 2
+        assert account(state,tx.sender).balance == 75
+        let changed = tx.clone()
+        changed.amount += 1
+        assert tx_id(tx) != tx_id(changed)
+        db.blocks[1].txs[0].amount = 99
+        let result = try replay(db.blocks,db.network)
+        assert result is .Err(.WrongHash)
+    }
+}
+
+test "node commands listed in both languages" {
+    let names: Vec<str> = ["init ","start ","status ","balance ","history ","block ","tx "]
+    for name in names {
+        assert help_text(false,false,false).contains(name)
+        assert help_text(true,false,false).contains(name)
+    }
+}

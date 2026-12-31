@@ -1,0 +1,133 @@
+namespace blood_chain
+
+priv fn residue(x: i64, q: i64) -> i64 { ((x % q) + q) % q }
+
+priv fn zero_poly() -> Vec<i64> { Vec<i64>.filled(256, 0) }
+
+priv fn roots(q: i64) -> Vec<i64> {
+    let v = zero_poly()
+    let base: i64 = if q == 3329 { 17 } else { 1753 }
+    let size: u64 = if q == 3329 { 128 } else { 256 }
+    let x: i64 = 1
+    for i in 0..size {
+        let rev: u64 = 0
+        let n = i
+        let width: u64 = if q == 3329 { 7 } else { 8 }
+        for j in 0..width {
+            rev = rev * 2 + n % 2
+            n /= 2
+        }
+        v[rev] = x
+        x = x * base % q
+    }
+    v
+}
+
+priv fn ntt(move p: Vec<i64>, q: i64, inverse: bool) -> Vec<i64> {
+    let a = move p
+    let table = roots(q)
+    let stop: u64 = if q == 3329 { 2 } else { 1 }
+    let span: u64 = if inverse { stop } else { 128 }
+    let k: u64 = if inverse { 256 / stop } else { 0 }
+    loop {
+        let begin: u64 = 0
+        loop {
+            if inverse { k -= 1 } else { k += 1 }
+            let z = table[k]
+            for i in begin..(begin + span) {
+                let x = a[i]
+                let y = a[i + span]
+                if inverse {
+                    a[i] = residue(x + y, q)
+                    a[i + span] = residue(z * (y - x), q)
+                } else {
+                    a[i] = residue(x + z * y, q)
+                    a[i + span] = residue(x - z * y, q)
+                }
+            }
+            begin += 2 * span
+            if begin == 256 { break }
+        }
+        if inverse {
+            if span == 128 { break }
+            span *= 2
+        } else {
+            if span == stop { break }
+            span /= 2
+        }
+    }
+    if inverse {
+        let scale: i64 = if q == 3329 { 3303 } else { 8347681 }
+        for i in 0..256 { a[i] = a[i] * scale % q }
+    }
+    a
+}
+
+priv fn pack(mut out: std.bytes.Bytes, p: Vec<i64>, bits: u64) {
+    let acc: u64 = 0
+    let count: u64 = 0
+    for x in p {
+        acc |= x.to_u64() << count
+        count += bits
+        loop {
+            if count < 8 { break }
+            out.push_byte((acc & 255).to_u8())
+            acc >>= 8
+            count -= 8
+        }
+    }
+}
+
+priv fn unpack(data: [u8], bits: u64) -> Vec<i64> {
+    let out = zero_poly()
+    let acc: u64 = 0
+    let count: u64 = 0
+    let pos: u64 = 0
+    let mask: u64 = (1u64 << bits) - 1
+    for i in 0..256 {
+        loop {
+            if count >= bits { break }
+            acc |= data[pos].to_u64() << count
+            pos += 1
+            count += 8
+        }
+        out[i] = (acc & mask).to_i64()
+        acc >>= bits
+        count -= bits
+    }
+    out
+}
+
+priv fn cat(a: [u8], b: [u8]) -> Vec<u8> {
+    let buf = std.bytes.Bytes.new()
+    buf.push_bytes(a)
+    buf.push_bytes(b)
+    buf.into_vec()
+}
+
+priv fn sample_ntt(seed: [u8], row: u64, col: u64, q: i64) -> Vec<i64> {
+    let h = std.crypto.Shake128.new()
+    h.update(seed)
+    let suffix: Vec<u8> = [col.to_u8(), row.to_u8()]
+    h.update(suffix)
+    let buf = Vec<u8>.filled(168, 0)
+    let out = Vec<i64>.new()
+    loop {
+        h.squeeze(mut buf)
+        for i in 0..56 {
+            let a = buf[i*3].to_i64()
+            let b = buf[i*3+1].to_i64()
+            let c = buf[i*3+2].to_i64()
+            if q == 3329 {
+                let x = a + 256 * (b % 16)
+                let y = b / 16 + 16 * c
+                if x < q { out.push(x) }
+                if y < q && out.len() < 256 { out.push(y) }
+            } else {
+                let x = a + 256 * b + 65536 * (c % 128)
+                if x < q { out.push(x) }
+            }
+            if out.len() == 256 { return out }
+        }
+    }
+}

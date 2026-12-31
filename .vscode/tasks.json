@@ -1,0 +1,95 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "Blood test",
+      "problemMatcher": [],
+      "command": "cmd.exe",
+      "type": "process",
+      "options": {
+        "cwd": "${workspaceFolder}",
+        "env": {
+          "PATH": "${env:LOCALAPPDATA}\\Programs\\Blood\\cli;${env:PATH}"
+        }
+      },
+      "args": [
+        "/d",
+        "/c",
+        "blood test"
+      ]
+    },
+    {
+      "label": "Blood check",
+      "problemMatcher": [],
+      "command": "cmd.exe",
+      "type": "process",
+      "options": {
+        "cwd": "${workspaceFolder}",
+        "env": {
+          "PATH": "${env:LOCALAPPDATA}\\Programs\\Blood\\cli;${env:PATH}"
+        }
+      },
+      "args": [
+        "/d",
+        "/c",
+        "blood check"
+      ]
+    },
+    {
+      "label": "Blood lint",
+      "problemMatcher": [],
+      "command": "cmd.exe",
+      "type": "process",
+      "options": {
+        "cwd": "${workspaceFolder}",
+        "env": {
+          "PATH": "${env:LOCALAPPDATA}\\Programs\\Blood\\cli;${env:PATH}"
+        }
+      },
+      "args": [
+        "/d",
+        "/c",
+        "blood lint"
+      ]
+    },
+    {
+      "label": "Blood · Демо перевода",
+      "problemMatcher": [],
+      "command": "cmd.exe",
+      "type": "process",
+      "options": {
+        "cwd": "${workspaceFolder}",
+        "env": {
+          "PATH": "${env:LOCALAPPDATA}\\Programs\\Blood\\cli;${env:PATH}"
+        }
+      },
+      "args": [
+        "/d",
+        "/c",
+        "blood run"
+      ]
+    },
+    {
+      "label": "Blood · Собрать blood-chain.exe",
+      "problemMatcher": [],
+      "command": "cmd.exe",
+      "type": "process",
+      "options": {
+        "cwd": "${workspaceFolder}",
+        "env": {
+          "PATH": "${env:LOCALAPPDATA}\\Programs\\Blood\\cli;${env:PATH}",
+          "BLOOD_CPU": "generic"
+        }
+      },
+      "args": [
+        "/d",
+        "/c",
+        "blood build --release -o blood-chain.exe"
+      ],
+      "group": {
+        "kind": "build",
+        "isDefault": true
+      }
+    }
+  ]
+}

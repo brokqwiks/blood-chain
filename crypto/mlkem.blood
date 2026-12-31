@@ -1,0 +1,111 @@
+namespace blood_chain
+
+priv struct KemKeys { ek: Vec<u8>, secret: Vec<Vec<i64>> }
+
+priv fn noise(seed: [u8], index: u64) -> Vec<i64> {
+    let suffix: Vec<u8> = [index.to_u8()]
+    let raw = std.crypto.shake256(cat(seed, suffix), 128)
+    let p = unpack(raw, 4)
+    for i in 0..256 {
+        let v = p[i]
+        p[i] = v%2 + (v/2)%2 - (v/4)%2 - v/8
+    }
+    p
+}
+
+priv fn kem_acc(mut dst: Vec<i64>, a: Vec<i64>, b: Vec<i64>) {
+    let table = roots(3329)
+    for j in 0..128 {
+        let i = 2*j
+        let z = table[64+j/2]
+        let gamma = if j%2 == 0 { z } else { -z }
+        dst[i] = residue(dst[i]+a[i]*b[i]+gamma*a[i+1]*b[i+1],3329)
+        dst[i+1] = residue(dst[i+1]+a[i]*b[i+1]+a[i+1]*b[i],3329)
+    }
+}
+
+priv fn kem_keys(seed: [u8]) -> KemKeys {
+    let k: Vec<u8> = [3]
+    let g = std.crypto.sha3_512(cat(seed[..32], k))
+    let sk = Vec<Vec<i64>>.new()
+    for i in 0..3 { sk.push(ntt(noise(g[32..], i),3329,false)) }
+    let out = std.bytes.Bytes.new()
+    for i in 0..3 {
+        let t = ntt(noise(g[32..], i+3),3329,false)
+        for j in 0..3 { kem_acc(mut t,sample_ntt(g[..32],i,j,3329),sk[j]) }
+        pack(mut out,t,12)
+    }
+    out.push_bytes(g[..32])
+    KemKeys { ek: out.into_vec(), secret: move sk }
+}
+
+priv fn valid_ek(ek: [u8]) -> bool {
+    if ek.len() != 1184 { return false }
+    for i in 0..3 {
+        for x in unpack(ek[i*384..],12) { if x >= 3329 { return false } }
+    }
+    true
+}
+
+priv fn compress(x: i64, size: i64) -> i64 {
+    ((residue(x,3329)*size+1664)/3329)%size
+}
+
+priv fn kem_encrypt(ek: [u8], m: [u8], coins: [u8]) -> Vec<u8> {
+    let r = Vec<Vec<i64>>.new()
+    for i in 0..3 { r.push(ntt(noise(coins,i),3329,false)) }
+    let out = std.bytes.Bytes.new()
+    let v = zero_poly()
+    for i in 0..3 {
+        let acc = zero_poly()
+        for j in 0..3 { kem_acc(mut acc,sample_ntt(ek[1152..],j,i,3329),r[j]) }
+        let u = ntt(move acc,3329,true)
+        let e = noise(coins,3+i)
+        for j in 0..256 { u[j] = compress(u[j]+e[j],1024) }
+        pack(mut out,u,10)
+        kem_acc(mut v,unpack(ek[i*384..],12),r[i])
+    }
+    let w = ntt(move v,3329,true)
+    let e = noise(coins,6)
+    let bits = unpack(m,1)
+    for i in 0..256 { w[i] = compress(w[i]+e[i]+1665*bits[i],16) }
+    pack(mut out,w,4)
+    out.into_vec()
+}
+
+priv fn encapsulate(ek: [u8], m: [u8]) -> (Vec<u8>,Vec<u8>) {
+    let g = std.crypto.sha3_512(cat(m,std.crypto.sha3_256(ek)))
+    (g[..32].to_vec(),kem_encrypt(ek,m,g[32..]))
+}
+
+priv fn decapsulate(seed: [u8], c: [u8]) -> Vec<u8> {
+    let keys = kem_keys(seed)
+    let acc = zero_poly()
+    for i in 0..3 {
+        let u = unpack(c[320*i..],10)
+        for j in 0..256 { u[j] = (u[j]*3329+512)/1024 }
+        kem_acc(mut acc,keys.secret[i],ntt(move u,3329,false))
+    }
+    let prod = ntt(move acc,3329,true)
+    let v = unpack(c[960..],4)
+    for i in 0..256 { v[i] = compress((v[i]*3329+8)/16-prod[i],2) }
+    let m = std.bytes.Bytes.new()
+    pack(mut m,v,1)
+    let (key,expected) = encapsulate(keys.ek,m)
+    let fallback = std.crypto.shake256(cat(seed[32..64],c),32)
+    let diff: u64 = 0
+    for i in 0..1088 { diff |= (c[i] ^ expected[i]).to_u64() }
+    let ok = ((255u64-diff)/255).to_u8()
+    for i in 0..32 { fallback[i] = std.crypto.ct_select_u8(ok,key[i],fallback[i]) }
+    fallback
+}
+
+test "ML-KEM-768 reference public key and roundtrip" {
+    let seed = Vec<u8>.filled(64,0)
+    let k = kem_keys(seed)
+    assert std.enc.hex_32(std.crypto.sha256(k.ek)) == "f95c185fe5b2335d2fc938dd889c6425944acd74376b6952bf1130f720f6ba99"
+    let (shared,c) = encapsulate(k.ek,seed[..32])
+    assert shared == decapsulate(seed,c)
+    c[0] ^= 1
+    assert shared != decapsulate(seed,c)
+}

@@ -1,0 +1,7 @@
+{
+  "terminal.integrated.env.windows": {
+    "PATH": "${env:LOCALAPPDATA}\\Programs\\Blood\\cli;${env:PATH}"
+  },
+  "files.encoding": "utf8",
+  "files.eol": "\n"
+}

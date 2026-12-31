@@ -1,0 +1,222 @@
+namespace blood_chain
+
+priv const DQ: i64 = 8380417
+priv struct DsaKeys {
+    pk: Vec<u8>, key: Vec<u8>, matrix: Vec<Vec<i64>>,
+    s1: Vec<Vec<i64>>, s2: Vec<Vec<i64>>, t0: Vec<Vec<i64>>
+}
+
+priv fn center(x: i64) -> i64 { residue(x + 4190208,DQ) - 4190208 }
+
+priv fn high(x: i64) -> i64 { ((residue(x,DQ)+261887)/523776)%16 }
+
+priv fn matrix_dsa(rho: [u8]) -> Vec<Vec<i64>> {
+    let a = Vec<Vec<i64>>.new()
+    for i in 0..6 {
+        for j in 0..5 { a.push(sample_ntt(rho,i,j,DQ)) }
+    }
+    a
+}
+
+priv fn dsa_row(a: Vec<Vec<i64>>, i: u64, x: Vec<Vec<i64>>) -> Vec<i64> {
+    let p = zero_poly()
+    for j in 0..5 {
+        for k in 0..256 { p[k] = (p[k] + a[5*i+j][k]*x[j][k]) % DQ }
+    }
+    ntt(move p,DQ,true)
+}
+
+priv fn product(a: Vec<i64>, b: Vec<i64>) -> Vec<i64> {
+    let p = zero_poly()
+    for i in 0..256 { p[i] = a[i]*b[i] % DQ }
+    ntt(move p,DQ,true)
+}
+
+priv fn indexed(seed: [u8], i: u64) -> Vec<u8> {
+    let data: Vec<u8> = [(i%256).to_u8(),(i/256).to_u8()]
+    cat(seed,data)
+}
+
+priv fn bounded(seed: [u8], index: u64) -> Vec<i64> {
+    let stream = std.crypto.Shake256.new()
+    stream.update(indexed(seed,index))
+    let buf = Vec<u8>.filled(136,0)
+    let p = Vec<i64>.new()
+    loop {
+        stream.squeeze(mut buf)
+        for b in buf {
+            let lo = b.to_i64()%16
+            let hi = b.to_i64()/16
+            if lo <= 8 { p.push(4-lo) }
+            if hi <= 8 && p.len() < 256 { p.push(4-hi) }
+            if p.len() == 256 { return p }
+        }
+    }
+}
+
+priv fn dsa_keys(seed: [u8]) -> DsaKeys {
+    let dims: Vec<u8> = [6,5]
+    let expanded = std.crypto.shake256(cat(seed,dims),128)
+    let a = matrix_dsa(expanded[..32])
+    let s1 = Vec<Vec<i64>>.new()
+    let s2 = Vec<Vec<i64>>.new()
+    let t0 = Vec<Vec<i64>>.new()
+    let pubkey = std.bytes.Bytes.new()
+    pubkey.push_bytes(expanded[..32])
+    for j in 0..5 { s1.push(ntt(bounded(expanded[32..96],j),DQ,false)) }
+    for i in 0..6 {
+        let e = bounded(expanded[32..96],5+i)
+        let t = dsa_row(a,i,s1)
+        let lo = zero_poly()
+        for j in 0..256 {
+            let x = residue(t[j]+e[j],DQ)
+            t[j] = (x+4095)/8192
+            lo[j] = x-8192*t[j]
+        }
+        pack(mut pubkey,t,10)
+        t0.push(ntt(move lo,DQ,false))
+        s2.push(ntt(move e,DQ,false))
+    }
+    DsaKeys { pk: pubkey.into_vec(), key: expanded[96..].to_vec(), matrix: move a,
+              s1: move s1, s2: move s2, t0: move t0 }
+}
+
+priv fn challenge(seed: [u8]) -> Vec<i64> {
+    let h = std.crypto.Shake256.new()
+    h.update(seed)
+    let signs = Vec<u8>.filled(8,0)
+    h.squeeze(mut signs)
+    let byte = Vec<u8>.filled(1,0)
+    let c = zero_poly()
+    for i in 207..256 {
+        loop {
+            h.squeeze(mut byte)
+            let j = byte[0].to_u64()
+            if j <= i {
+                c[i] = c[j]
+                let bit = (signs[(i-207)/8].to_u64() >> ((i-207)%8)) & 1
+                c[j] = 1-2*bit.to_i64()
+                break
+            }
+        }
+    }
+    ntt(move c,DQ,false)
+}
+
+priv fn dsa_mu(pk: [u8], msg: [u8]) -> Vec<u8> {
+    let prefix: Vec<u8> = [0,0]
+    std.crypto.shake256(cat(std.crypto.shake256(pk,64),cat(prefix,msg)),64)
+}
+
+priv fn attempt(keys: DsaKeys, mu: [u8], mask: [u8], counter: u64) -> Option<Vec<u8>> {
+    let y = Vec<Vec<i64>>.new()
+    let yh = Vec<Vec<i64>>.new()
+    for j in 0..5 {
+        let p = unpack(std.crypto.shake256(indexed(mask,counter+j),640),20)
+        for k in 0..256 { p[k] = 524288-p[k] }
+        yh.push(ntt(p.clone(),DQ,false))
+        y.push(move p)
+    }
+    let w = Vec<Vec<i64>>.new()
+    let pre = std.bytes.Bytes.new()
+    pre.push_bytes(mu)
+    for i in 0..6 {
+        let row = dsa_row(keys.matrix,i,yh)
+        let top = zero_poly()
+        for j in 0..256 { top[j] = high(row[j]) }
+        pack(mut pre,top,4)
+        w.push(move row)
+    }
+    let seed = std.crypto.shake256(pre,48)
+    let c = challenge(seed)
+    let out = std.bytes.Bytes.new()
+    out.push_bytes(seed)
+    for i in 0..5 {
+        let z = product(c,keys.s1[i])
+        for j in 0..256 {
+            let x = center(y[i][j]+z[j])
+            if x <= -524092 || x >= 524092 { return .None }
+            z[j] = 524288-x
+        }
+        pack(mut out,z,20)
+    }
+    let hints = Vec<u8>.filled(61,0)
+    let count: u64 = 0
+    for i in 0..6 {
+        let cs = product(c,keys.s2[i])
+        let ct = product(c,keys.t0[i])
+        for j in 0..256 {
+            let r = w[i][j]-cs[j]
+            let lo = center(r-high(r)*523776)
+            let t = center(ct[j])
+            if lo <= -261692 || lo >= 261692 || t <= -261888 || t >= 261888 { return .None }
+            if high(r+t) != high(r) {
+                if count >= 55 { return .None }
+                hints[count] = j.to_u8()
+                count += 1
+            }
+        }
+        hints[55+i] = count.to_u8()
+    }
+    out.push_bytes(hints)
+    .Some(out.into_vec())
+}
+
+priv fn dsa_sign(keys: DsaKeys, msg: [u8], rnd: [u8]) -> Option<Vec<u8>> {
+    let mu = dsa_mu(keys.pk,msg)
+    let mask = std.crypto.shake256(cat(cat(keys.key,rnd),mu),64)
+    for i in 0..1024 {
+        if attempt(keys,mu,mask,5*i) is .Some(sig) { return .Some(sig) }
+    }
+    .None
+}
+
+priv fn dsa_verify(pk: [u8], msg: [u8], sig: [u8]) -> bool {
+    if pk.len() != 1952 || sig.len() != 3309 { return false }
+    let c = challenge(sig[..48])
+    let z = Vec<Vec<i64>>.new()
+    for i in 0..5 {
+        let p = unpack(sig[48+640*i..],20)
+        for j in 0..256 {
+            let x = 524288-p[j]
+            if x <= -524092 || x >= 524092 { return false }
+            p[j] = x
+        }
+        z.push(ntt(move p,DQ,false))
+    }
+    let a = matrix_dsa(pk[..32])
+    let pre = std.bytes.Bytes.new()
+    pre.push_bytes(dsa_mu(pk,msg))
+    let pos: u64 = 0
+    for i in 0..6 {
+        let limit = sig[3303+i].to_u64()
+        if limit < pos || limit > 55 { return false }
+        let t = unpack(pk[32+320*i..],10)
+        for j in 0..256 { t[j] *= 8192 }
+        let ct = product(c,ntt(move t,DQ,false))
+        let row = dsa_row(a,i,z)
+        for j in 0..256 {
+            let x = row[j]-ct[j]
+            let top = high(x)
+            row[j] = top
+            if pos < limit && sig[3248+pos].to_u64() == j {
+                row[j] = if center(x-top*523776) > 0 { (top+1)%16 } else { (top+15)%16 }
+                pos += 1
+            }
+        }
+        if pos != limit { return false }
+        pack(mut pre,row,4)
+    }
+    for i in pos..55 { if sig[3248+i] != 0 { return false } }
+    std.crypto.ct_eq(std.crypto.shake256(pre,48),sig[..48])
+}
+
+test "ML-DSA-65 reference public key and signature" {
+    let seed = Vec<u8>.filled(32,0)
+    let k = dsa_keys(seed)
+    assert std.enc.hex_32(std.crypto.sha256(k.pk)) == "085ba380ff386dd52e42349c6eb88489d6058ea541a4e3fb0dce9a3fd1f7a911"
+    let sig = dsa_sign(k,"test",seed) ?? Vec<u8>.new()
+    assert dsa_verify(k.pk,"test",sig)
+    assert !dsa_verify(k.pk,"changed",sig)
+}
+

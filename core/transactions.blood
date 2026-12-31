@@ -1,0 +1,53 @@
+namespace blood_chain
+
+@derive(std.Json, Eq)
+pub struct Tx {
+    network: str, sender: str, recipient: str,
+    amount: u64, nonce: u64,
+    pk: str, ek: str, memo: str, signature: str
+}
+
+@derive(Copy, Eq)
+pub struct Account { balance: u64 = 0, nonce: u64 = 0 }
+
+pub fn account(state: Map<str, Account>, addr: str) -> Account {
+    state.lookup(addr) ?? Account {}
+}
+
+pub fn is_address(s: str) -> bool {
+    s.len() == 64 && std.enc.is_lower_hex(s)
+}
+
+pub fn signing_bytes(tx: Tx) -> str {
+    "blood-tx/v2|${tx.network}|${tx.sender}|${tx.recipient}|${tx.amount}|${tx.nonce}|${tx.memo}"
+}
+
+pub fn apply_tx(mut state: Map<str, Account>, network: str, tx: Tx)
+    needs { BlockHash, Signatures } fails { ChainError } {
+    if tx.network != network { fail .WrongNetwork }
+    if !is_address(tx.sender) || !is_address(tx.recipient) || tx.sender == tx.recipient {
+        fail .InvalidAddress
+    }
+    if tx.pk.len() != 3904 || tx.ek.len() != 2368 || tx.signature.len() != 6618 ||
+       tx.memo.len() < 2232 || tx.memo.len() > 3256 || tx.memo.len() % 2 != 0 {
+        fail .MalformedTx
+    }
+    if !std.enc.is_lower_hex(tx.pk) || !std.enc.is_lower_hex(tx.ek) ||
+       !std.enc.is_lower_hex(tx.signature) || !std.enc.is_lower_hex(tx.memo) {
+        fail .MalformedTx
+    }
+    let identity = "blood-address/v2|${tx.pk}|${tx.ek}"
+    if std.enc.hex_32(BlockHash.sha256(identity)) != tx.sender { fail .InvalidAddress }
+    let sender = account(state, tx.sender)
+    let recipient = account(state, tx.recipient)
+    if tx.amount == 0 || tx.amount > sender.balance { fail .InvalidAmount }
+    if tx.nonce != sender.nonce { fail .WrongNonce }
+    if sender.nonce == std.u64.MAX || recipient.balance > std.u64.MAX - tx.amount { fail .Overflow }
+    if !Signatures.verify(tx.pk, tx.signature, signing_bytes(tx)) { fail .InvalidSignature }
+    sender.balance -= tx.amount
+    sender.nonce += 1
+    recipient.balance += tx.amount
+    state.insert(tx.sender.clone(), sender)
+    state.insert(tx.recipient.clone(), recipient)
+}
+

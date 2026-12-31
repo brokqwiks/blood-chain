@@ -1,0 +1,137 @@
+namespace blood_chain
+
+pub fn demo_tx() -> Tx needs { BlockHash, std.sys.Random } fails { WalletError, std.os.Errno } {
+    let a = std.sys.Random.bytes(96)?
+    defer a.zeroize()
+    let b = std.sys.Random.bytes(96)?
+    defer b.zeroize()
+    transfer(a,card_for(b),card_for(a).address,25,0,"Привет, Боб!")?
+}
+
+priv fn dispatch(args: Vec<str>, en: bool, color: bool)
+    needs { std.sys.Clock, Win, std.sys.Env, std.sys.Random, std.sys.Tty, std.sys.Stdio, std.sys.Fs, BlockHash, Signatures }
+    fails { std.sys.IoError, WalletError, std.os.Errno, std.json.Bad, std.Malformed, SetupError, NodeError, ChainError } {
+    let op = if args.is_empty() { "demo" } else { args[0].clone() }
+    if op == "--help" || op == "-h" || op == "help" {
+        return std.sys.Stdio.write_out(help_text(en,false,color))?
+    }
+    if op == "--version" || op == "-V" { return std.sys.Stdio.write_out("blood-chain 0.5.1\n")? }
+    if op == "install" {
+        if args.len() != 1 { fail .Usage }
+        return install(en)?
+    }
+    if op == "init" || op == "start" || op == "status" || op == "balance" ||
+        op == "history" || op == "block" || op == "tx" {
+        return node_cli(args,en,color)?
+    }
+    if op == "wallet" { return wallet_cli(args.slice(1,args.len()),en,color)? }
+    let verify_only = op == "--verify" || op == "verify"
+    let start: u64 = if verify_only || op == "replay" { 1 } else { 0 }
+    if op != "demo" && (args.len() <= start || !is_address(args[start])) { fail .Usage }
+    if op == "demo" && args.len() > 1 { fail .Usage }
+    let pending = Vec<Tx>.new()
+    let network = if op == "demo" {
+        let tx = demo_tx()?
+        let addr = tx.network.clone()
+        pending.push(move tx)
+        addr
+    } else {
+        for i in (start + 1)..args.len() {
+            let text = std.sys.Fs.read_text(args[i])?
+            pending.push(std.json.decode<Tx>(text)?)
+        }
+        args[start].clone()
+    }
+    let chain = Vec<Block>.new()
+    chain.push(create_genesis(network))
+    for tx in move pending {
+        let batch = Vec<Tx>.new()
+        batch.push(move tx)
+        let block = create_block(chain[chain.len() - 1], "", move batch)?
+        add_block(mut chain, network, move block)?
+    }
+    if verify_only {
+        if !validate_chain(chain, network) { fail .InvalidChain }
+        std.sys.Stdio.write_out(tr(en,"Цепочка прошла проверку.\n","Valid chain.\n"))?
+        return
+    }
+    let state = replay(chain, network)?
+    std.sys.Stdio.write_out(banner(en,color))?
+    std.sys.Stdio.write_out(tr(en,"  Сеть     $network\n  Блоков: ${chain.len()} | История проверена\n","  Network  $network\n  Blocks: ${chain.len()} | Replay OK\n"))?
+    std.sys.Stdio.write_out(heading(tr(en,"Счета","Accounts"),color))?
+    for addr in state.keys_view() {
+        let a = account(state, addr)
+        std.sys.Stdio.write_out(tr(en,"    $addr\n    баланс = ${a.balance}   |   nonce = ${a.nonce}\n","    $addr\n    balance = ${a.balance}   |   nonce = ${a.nonce}\n"))?
+    }
+}
+
+pub fn main() -> u8 {
+    provide { Win, std.sys.Host, BlockHash.Native, Signatures.MLDSA65 } {
+        let args = std.os.args()
+        let en = (std.sys.Env.var("BLOOD_CHAIN_LANG") ?? "ru") == "en"
+        let start: u64 = 0
+        let end = args.len()
+        let suffix = end >= 2 && args[end-2] == "--lang"
+        if (end > 0 && args[0] == "--lang") || suffix {
+            let at: u64 = if suffix { end-2 } else { 0 }
+            if end < 2 || (args[at+1] != "ru" && args[at+1] != "en") {
+                std.sys.Stdio.eprintln(tr(en,"Укажите --lang ru или --lang en.","Use --lang ru or --lang en."))
+                return 2
+            }
+            en = args[at+1] == "en"
+            if suffix { end -= 2 } else { start = 2 }
+        }
+        let message = try {
+            dispatch(args.slice(start,end),en,color_enabled(-11))?
+            ""
+        } catch {
+            NodeError.Missing => tr(en,"Сеть ещё не создана. Выполните blood-chain init.","Network not initialized. Run blood-chain init."),
+            NodeError.Initialized => tr(en,"Сеть уже создана. См. blood-chain status.","Already initialized. Run blood-chain status."),
+            NodeError.Busy => tr(en,"Узел уже запущен или хранилище занято.","Node already running or storage busy."),
+            NodeError.BadFormat => tr(en,"Неподдерживаемая версия хранилища.","Unsupported storage version."),
+            NodeError.MissingBlock => tr(en,"Блок не найден.","Block not found."),
+            NodeError.MissingTx => tr(en,"Транзакция не найдена.","Transaction not found."),
+            NodeError.BadHeight => tr(en,"Укажите целую высоту от 0.","Expected a non-negative integer height."),
+            NodeError.BadId => tr(en,"Нужен хеш транзакции из 64 символов 0–9, a–f.","Expected a 64-character lowercase hex transaction hash."),
+            NodeError.NoHome => tr(en,"Укажите BLOOD_CHAIN_HOME.","Set BLOOD_CHAIN_HOME."),
+            NodeError.Rejected => tr(en,"Часть входящих файлов отклонена. Проверьте status.","Some input files were rejected. Check status."),
+            SetupError.PathRead => tr(en,"Не удалось прочитать PATH пользователя.","Cannot read user PATH."),
+            SetupError.PathWrite => tr(en,"Не удалось обновить PATH пользователя.","Cannot update user PATH."),
+            SetupError.Location => tr(en,"Не удалось определить путь установки.","Cannot locate the installation folder."),
+            WalletError.BadWallet => tr(en,"Неверный пароль или повреждённый кошелёк.","Wrong password or damaged wallet."),
+            WalletError.BadCard => tr(en,"Некорректная публичная карточка получателя.","Invalid recipient public card."),
+            WalletError.BadPayment => tr(en,"Проверьте сумму, nonce и адрес сети.","Check the amount, nonce and network address."),
+            WalletError.InvalidMemo => tr(en,"Некорректный комментарий. Лимит — 512 байт UTF-8.","Invalid memo. Limit: 512 UTF-8 bytes."),
+            WalletError.WrongRecipient => tr(en,"Перевод адресован другому кошельку.","This payment belongs to another wallet."),
+            WalletError.InvalidProof => tr(en,"Подпись или адрес отправителя не прошли проверку.","Invalid signature or sender address."),
+            WalletError.SigningFailed => tr(en,"Не удалось подписать перевод.","Could not sign the payment."),
+            WalletError.CryptoFailure => tr(en,"Ошибка криптографической операции.","Cryptographic operation failed."),
+            WalletError.Exists => tr(en,"Файл уже существует. Выберите другое имя.","File already exists. Choose a different name."),
+            WalletError.Usage => tr(en,"Проверьте команду. Справка: --help","Check the command. See --help."),
+            ChainError.HeightOverflow | ChainError.Overflow => tr(en,"Переполнение счётчика или баланса.","Counter or balance overflow."),
+            ChainError.InvalidChain => tr(en,"Некорректная цепочка или адрес genesis.","Invalid chain or genesis address."),
+            ChainError.WrongHeight => tr(en,"Неверная высота блока.","Wrong block height."),
+            ChainError.WrongParent => tr(en,"Неверный хеш предыдущего блока.","Wrong parent hash."),
+            ChainError.WrongHash => tr(en,"Хеш блока не совпадает.","Block hash mismatch."),
+            ChainError.WrongNetwork => tr(en,"Транзакция из другой сети.","Transaction belongs to another network."),
+            ChainError.InvalidAddress => tr(en,"Некорректный адрес.","Invalid address."),
+            ChainError.MalformedTx => tr(en,"Неверный формат транзакции.","Malformed transaction."),
+            ChainError.InvalidAmount => tr(en,"Сумма равна нулю или превышает баланс.","Amount is zero or exceeds the balance."),
+            ChainError.WrongNonce => tr(en,"Неверный nonce. Проверьте порядок и повторы переводов.","Wrong nonce. Check payment order and duplicates."),
+            ChainError.InvalidSignature => tr(en,"Подпись не прошла проверку.","Signature verification failed."),
+            ChainError.BlockLimit => tr(en,"Превышен лимит блока.","Block limit exceeded."),
+            std.json.Bad { .. } => tr(en,"Некорректный JSON или состав полей.","Invalid JSON or unexpected fields."),
+            std.Malformed { .. } => tr(en,"Ожидается текст UTF-8.","Expected UTF-8 text."),
+            std.os.Errno { .. } => tr(en,"Ошибка системного генератора случайных чисел.","System random number generator failed."),
+            std.sys.IoError { path, .. } => tr(en,"Ошибка ввода-вывода. Проверьте терминал или путь $path","I/O error. Check the terminal or path $path")
+        }
+        if !message.is_empty() {
+            std.sys.Stdio.eprintln(red(message,color_enabled(-12)))
+            return 1
+        }
+        0
+    }
+}
+
+
+

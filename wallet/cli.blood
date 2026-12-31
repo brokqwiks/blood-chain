@@ -1,0 +1,102 @@
+namespace blood_chain
+
+priv fn write_new(path: str, data: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path,.CreateNew)?
+    defer std.sys.close_quiet(move fd)
+    std.sys.Fs.write_all(fd,data)?
+
+}
+
+priv fn long_enough(input: [u8]) -> bool {
+    let text = std.text.from_utf8_slice(input) ?? ""
+    defer std.text.zeroize(mut text)
+    let n: u64 = 0
+    for ch in text.chars() { n += 1 }
+    n >= 14
+}
+
+priv fn new_password(en: bool) -> Vec<u8> needs { std.sys.Stdio, std.sys.Tty } fails { std.sys.IoError } {
+    loop {
+        let pw = std.sys.Tty.prompt_no_echo(tr(en,"Новый пароль (минимум 14 символов): ","New password (at least 14 characters): "),4096)?
+        defer pw.zeroize()
+        if !long_enough(pw) {
+            std.sys.Stdio.eprintln(tr(en,"Слишком короткий пароль. Попробуйте ещё раз.","Password too short. Try again."))
+            continue
+        }
+        let confirm = std.sys.Tty.prompt_no_echo(tr(en,"Повторите пароль: ","Repeat password: "),4096)?
+        defer confirm.zeroize()
+        if std.crypto.ct_eq(pw,confirm) { return pw.view_of().to_vec() }
+        std.sys.Stdio.eprintln(tr(en,"Пароли не совпадают. Повторите ввод.","Passwords do not match. Try again."))
+    }
+}
+
+
+priv fn wallet_cli(args: Vec<str>, en: bool, color: bool)
+    needs { std.sys.Random, std.sys.Stdio, std.sys.Tty, std.sys.Fs, BlockHash, Signatures }
+    fails { WalletError, std.sys.IoError, std.os.Errno, std.json.Bad, std.Malformed } {
+    if args.is_empty() || args[0] == "--help" || args[0] == "-h" { return std.sys.Stdio.write_out(help_text(en,true,color))? }
+    let op = args[0].clone()
+    let n = args.len()
+    if !(((op == "new" || op == "public") && n == 2) ||
+        (op == "send" && n == 8 && args[6] == "--network") || (op == "read" && n == 3)) {
+        fail .Usage
+    }
+    let file = args[1].clone()
+    if op == "new" {
+        let path = "${file}.public.json"
+        if std.sys.Fs.exists(file)? || std.sys.Fs.exists(path)? {
+            fail .Exists
+        }
+        let pw = new_password(en)?
+        defer pw.zeroize()
+        let seeds = std.sys.Random.bytes(96)?
+        defer seeds.zeroize()
+        let card = card_for(seeds)
+        let blob = seal_wallet(seeds,pw)?
+        write_new(file,blob)?
+        write_new(path,std.json.encode(card))?
+        std.sys.Stdio.write_out("${card.address}\n")?
+        return
+    }
+    let blob = std.sys.Fs.read(file)?
+    let pw = std.sys.Tty.prompt_no_echo(tr(en,"Пароль кошелька: ","Wallet password: "),4096)?
+    defer pw.zeroize()
+    let seeds = unlock(blob,pw)?
+    defer seeds.zeroize()
+    if op == "public" {
+        std.sys.Stdio.write_out("${std.json.encode(card_for(seeds))}\n")?
+        return
+    }
+    if op == "send" {
+        let to = std.json.decode<Card>(std.sys.Fs.read_text(args[2])?)?
+        if !check_card(to) { fail .BadCard }
+        let amount = std.num.parse_u64(args[3]) ?? 0
+        let nonce = std.num.parse_u64(args[4]) ?? std.u64.MAX
+        if !is_address(args[7]) || amount == 0 || nonce == std.u64.MAX { fail .BadPayment }
+        if std.sys.Fs.exists(args[5])? { fail .Exists }
+        std.sys.Stdio.write_out(tr(en,"Получатель ${to.address}\nСумма $amount, nonce $nonce\nСеть ${args[7]}\n","Recipient ${to.address}\nAmount $amount, nonce $nonce\nNetwork ${args[7]}\n"))?
+        let ok = std.sys.Tty.prompt_no_echo(tr(en,"Для подписи введите yes (ввод скрыт): ","Type yes to sign (hidden input): "),16)?
+        if !std.crypto.ct_eq(ok,"yes") {
+            std.sys.Stdio.write_out(tr(en,"Подписание отменено.\n","Signing cancelled.\n"))?
+            return
+        }
+        let text = std.sys.Tty.prompt_no_echo(tr(en,"Скрытый комментарий (до 512 байт): ","Private memo (up to 512 bytes): "),512)?
+        defer text.zeroize()
+        let tx = transfer(seeds,to,args[7],amount,nonce,text)?
+        write_new(args[5],std.json.encode(tx))?
+        std.sys.Stdio.write_out(tr(en,"Транзакция подписана.\n","Transaction signed.\n"))?
+        return
+    }
+    let tx = std.json.decode<Tx>(std.sys.Fs.read_text(args[2])?)?
+    let plain = read_memo(seeds,tx)?
+    defer plain.zeroize()
+    let text = std.text.from_utf8_slice(plain)?
+    defer std.text.zeroize(mut text)
+    for ch in text.chars() {
+        let code: u32 = ch
+        if code < 32 || (code >= 127 && code <= 159) { fail .InvalidMemo }
+    }
+    std.sys.Stdio.write_out(text)?
+    std.sys.Stdio.write_out("\n")?
+}
+

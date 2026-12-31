@@ -1,0 +1,12 @@
+namespace blood_chain
+
+pub service BlockHash {
+    fn sha256(data: [u8]) -> [u8; 32]
+}
+
+pub layer BlockHash.Native: BlockHash {
+    fn sha256(data: [u8]) -> [u8; 32] {
+        std.crypto.sha256(data)
+    }
+}
+

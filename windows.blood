@@ -1,0 +1,76 @@
+namespace blood_chain
+
+extern service Win {
+    fn module_name(handle: u64, @ptr mut path: [u16], size: u32) -> u32 = "GetModuleFileNameW"
+    fn read_value(key: u64, @ptr sub: [u16], @ptr name: [u16], flags: u32, mut kind: u32, @ptr mut data: [u16], mut size: u32) -> i32 = "RegGetValueW"
+    fn set_value(key: u64, @ptr sub: [u16], @ptr name: [u16], kind: u32, @ptr data: [u16], size: u32) -> i32 = "RegSetKeyValueW"
+    fn notify(hwnd: u64, msg: u32, param: u64, @ptr topic: [u16], flags: u32, ms: u32, result: u64) -> u64 = "SendMessageTimeoutW"
+    fn std_handle(id: i32) -> u64 = "GetStdHandle"
+    fn get_mode(handle: u64, mut mode: u32) -> i32 = "GetConsoleMode"
+    fn set_mode(handle: u64, mode: u32) -> i32 = "SetConsoleMode"
+}
+
+priv fn color_enabled(id: i32) -> bool needs { Win, std.sys.Env } {
+    if std.sys.Env.var("NO_COLOR").is_some() { return false }
+    let h = Win.std_handle(id)
+    let mode: u32 = 0
+    if Win.get_mode(h,mut mode) == 0 { return false }
+    (mode & 4) != 0 || Win.set_mode(h,mode | 4) != 0
+}
+
+@derive(Copy,Show)
+enum SetupError { PathRead, PathWrite, Location }
+
+priv fn append_path(old: str, dir: str) -> str {
+    for entry in old.split(";") {
+        if std.text.eq_ignore_ascii_case(entry,dir) || std.text.eq_ignore_ascii_case(entry,"${dir}\\") { return old.clone() }
+    }
+    if old.is_empty() || old.ends_with(";") { return "${old}$dir" }
+    "$old;$dir"
+}
+
+priv fn install(en: bool) needs { Win, std.sys.Env, std.sys.Fs, std.sys.Stdio }
+    fails { SetupError, std.sys.IoError } {
+    let root = std.sys.Env.var("LOCALAPPDATA") ?? ""
+    if root.is_empty() || root.contains(";") { fail .Location }
+    let dir = "${root}\\Programs\\BloodChain"
+    let dest = "${dir}\\blood-chain.exe"
+    let source = Vec<u16>.filled(32768,0)
+    let n = Win.module_name(0,mut source,32768).to_u64()
+    if n == 0 || n >= 32768 { fail .Location }
+    let path = std.sys.utf16_slice_to_utf8(source[..n]) ?? ""
+    if path.is_empty() { fail .Location }
+    let user: u64 = 0xffffffff80000001
+    let env = std.sys.utf8_to_utf16_nul("Environment")
+    let name = std.sys.utf8_to_utf16_nul("Path")
+    let buf = Vec<u16>.filled(32768,0)
+    let size: u32 = 65536
+    let kind: u32 = 0
+    let status = Win.read_value(user,env,name,0x10000006,mut kind,mut buf,mut size)
+    let old = ""
+    if status == 0 {
+        if size < 2 || size % 2 != 0 || size > 65536 || (kind != 1 && kind != 2) { fail .PathRead }
+        let .Ok(s) = try std.sys.utf16_slice_to_utf8(buf[..size.to_u64()/2-1]) else { fail .PathRead }
+        old = move s
+    } else {
+        if status != 2 { fail .PathRead }
+        kind = 2
+    }
+    let updated = append_path(old,dir)
+    let wide = std.sys.utf8_to_utf16_nul(updated)
+    if wide.len() > 32767 { fail .PathWrite }
+    std.sys.Fs.make_dir_all(dir)?
+    if path != dest {
+        let bytes = std.sys.Fs.read(path)?
+        if !std.sys.Fs.exists(dest)? || std.sys.Fs.read(dest)? != bytes {
+            std.sys.Fs.write(dest,bytes)?
+        }
+    }
+    if updated != old {
+        if Win.set_value(user,env,name,kind,wide,(wide.len()*2).to_u32()) != 0 { fail .PathWrite }
+        let _ = Win.notify(65535,26,0,env,2,500,0)
+    }
+    std.sys.Stdio.write_out(tr(en,"Установлено: $dest\nОткройте новый терминал и введите blood-chain\n","Installed: $dest\nOpen a new terminal and run blood-chain\n"))?
+}
+
+

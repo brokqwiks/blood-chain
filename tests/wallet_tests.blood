@@ -1,0 +1,89 @@
+namespace blood_chain
+
+test "wallet minimum password counts Unicode characters" {
+    assert !long_enough("12356")
+    assert !long_enough("абвгдеёжзийкл")
+    assert long_enough("абвгдеёжзийклм")
+    assert long_enough("12345678901234")
+}
+
+test "wallet confirmation must match exactly" {
+    assert !std.crypto.ct_eq("test-passphrase", "test-passphrase ")
+    assert std.crypto.ct_eq("test-passphrase","test-passphrase")
+}
+
+test "wallet encrypted file and memo round trip" {
+    provide { std.sys.Host, BlockHash.Native, Signatures.MLDSA65 } {
+        let a = std.sys.Random.bytes(96)?
+        let b = std.sys.Random.bytes(96)?
+        let blob = seal_wallet(b,"temporary-test")?
+        let recovered = unlock(blob,"temporary-test")?
+        assert card_for(recovered) == card_for(b)
+        let tx = transfer(a,card_for(b),card_for(a).address,25,0,"Привет")?
+        assert std.crypto.ct_eq(read_memo(recovered,tx)?,"Привет")
+    }
+}
+
+test "wallet wrong recipient" {
+    provide { std.sys.Host, BlockHash.Native, Signatures.MLDSA65 } {
+        let other = std.sys.Random.bytes(96)?
+        let tx = demo_tx()?
+        let r = try read_memo(other,tx)
+        assert r is .Err(.WrongRecipient)
+    }
+}
+
+test "wallet bad password and corrupt tag" {
+    provide { std.sys.Host } {
+        let a = std.sys.Random.bytes(96)?
+        let blob = seal_wallet(a,"temporary-test")?
+        let wrong = try unlock(blob,"wrong")
+        assert wrong is .Err(.BadWallet)
+        blob[154] ^= 1
+        let changed = try unlock(blob,"temporary-test")
+        assert changed is .Err(.BadWallet)
+    }
+}
+
+test "wallet all fields bound by signature" {
+    provide { std.sys.Host, BlockHash.Native, Signatures.MLDSA65 } {
+        let original = demo_tx()?
+        for i in 0..6 {
+            let tx = original.clone()
+            if i == 0 { tx.amount += 1 }
+            if i == 1 { tx.nonce += 1 }
+            if i == 2 { tx.sender = tx.recipient.clone() }
+            if i == 3 { tx.recipient = tx.sender.clone() }
+            if i == 4 { tx.network = tx.recipient.clone() }
+            if i == 5 { tx.memo.push("00") }
+            assert !Signatures.verify(tx.pk,tx.signature,signing_bytes(tx))
+        }
+    }
+}
+
+test "wallet authenticated memo after re-signing" {
+    provide { std.sys.Host, BlockHash.Native, Signatures.MLDSA65 } {
+        let a = std.sys.Random.bytes(96)?
+        let b = std.sys.Random.bytes(96)?
+        let tx = transfer(a,card_for(b),card_for(a).address,25,0,"abc")?
+        let raw = std.enc.hex_decode_vec(tx.memo)?
+        let last = raw.len()-1
+        raw[last] ^= 1
+        tx.memo = std.enc.hex_str(raw)
+        let sig = dsa_sign(dsa_keys(a[..32]),signing_bytes(tx),std.sys.Random.bytes(32)?) ?? Vec<u8>.new()
+        tx.signature = std.enc.hex_str(sig)
+        let result = try read_memo(b,tx)
+        assert result is .Err(.InvalidMemo)
+    }
+}
+
+test "wallet memo limited by UTF8 byte length" {
+    provide { std.sys.Host, BlockHash.Native } {
+        let a = std.sys.Random.bytes(96)?
+        let b = std.sys.Random.bytes(96)?
+        let text = ""
+        for i in 0..257 { text.push("ё") }
+        let result: Option<Tx> = try transfer(a,card_for(b),card_for(a).address,1,0,text)
+        assert result is .None
+    }
+}

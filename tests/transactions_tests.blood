@@ -1,0 +1,74 @@
+namespace blood_chain
+
+test "signed payment, replay and balance" {
+    provide { std.sys.Host, BlockHash.Native, Signatures.MLDSA65 } {
+        let tx = demo_tx()?
+        let network = tx.network.clone()
+        let chain = Vec<Block>.new()
+        chain.push(create_genesis(network))
+        let batch = Vec<Tx>.new()
+        batch.push(tx.clone())
+        let block = create_block(chain[0], "", batch.clone())?
+        add_block(mut chain, network, move block)?
+        let state = replay(chain, network)?
+        assert account(state, network) == Account { balance: 75, nonce: 1 }
+        assert account(state, tx.recipient).balance == 25
+        let again = create_block(chain[1], "", move batch)?
+        let result = try add_block(mut chain, network, move again)
+        assert result is .Err(.WrongNonce)
+        assert chain.len() == 2
+        assert !validate_chain(chain, tx.recipient)
+    }
+}
+
+test "wrong amount signature even with recalculated block hash" {
+    provide { std.sys.Host, BlockHash.Native, Signatures.MLDSA65 } {
+        let tx = demo_tx()?
+        let network = tx.network.clone()
+        let chain = Vec<Block>.new()
+        chain.push(create_genesis(network))
+        tx.amount = 26
+        let batch = Vec<Tx>.new()
+        batch.push(move tx)
+        let block = create_block(chain[0], "", move batch)?
+        let result = try add_block(mut chain, network, move block)
+        assert result is .Err(.InvalidSignature)
+        assert chain.len() == 1
+    }
+}
+
+test "invalid second payment rejects whole block" {
+    provide { std.sys.Host, BlockHash.Native, Signatures.MLDSA65 } {
+        let tx = demo_tx()?
+        let network = tx.network.clone()
+        let chain = Vec<Block>.new()
+        chain.push(create_genesis(network))
+        let batch = Vec<Tx>.new()
+        batch.push(tx.clone())
+        batch.push(move tx)
+        let block = create_block(chain[0], "", move batch)?
+        let result = try add_block(mut chain, network, move block)
+        assert result is .Err(.WrongNonce)
+        assert chain.len() == 1
+        let state = replay(chain, network)?
+        assert account(state, network).balance == 100
+    }
+}
+
+test "network address and overspend guards" {
+    provide { std.sys.Host, BlockHash.Native, Signatures.MLDSA65 } {
+        let tx = demo_tx()?
+        let network = tx.network.clone()
+        let state = Map<str, Account>.new()
+        state.insert(network.clone(), Account { balance: 100 })
+        let wrong = try apply_tx(mut state, tx.recipient, tx)
+        assert wrong is .Err(.WrongNetwork)
+        tx.amount = 101
+        let high = try apply_tx(mut state, network, tx)
+        assert high is .Err(.InvalidAmount)
+        tx.pk = ""
+        let bad = try apply_tx(mut state, network, tx)
+        assert bad is .Err(.MalformedTx)
+        assert account(state, network).balance == 100
+    }
+}

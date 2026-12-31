@@ -1,0 +1,110 @@
+namespace blood_chain
+
+priv fn pending_files(dir: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let names = Vec<str>.new()
+    for entry in std.sys.Fs.list(dir)? {
+        if entry.kind == .File && entry.name.ends_with(".json") && !entry.name.ends_with(".public.json") {
+            names.push("${dir}\\${entry.name}")
+        }
+    }
+    names.sort()
+    names
+}
+
+priv fn extend(mut db: LedgerFile, mut state: Map<str, Account>, move payment: Tx)
+    needs { BlockHash, Signatures } fails { ChainError } {
+    let batch = Vec<Tx>.new()
+    batch.push(move payment)
+    let i = db.blocks.len()-1
+    let block = create_block(db.blocks[i],"",move batch)?
+    execute(mut state,db.network,db.blocks[i],block)?
+    db.blocks.push(move block)
+}
+
+priv fn start_node(home: str, file: str, args: Vec<str>, en: bool)
+    needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, BlockHash, Signatures }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad, NodeError, WalletError, ChainError } {
+    let once = args.len() > 1 && args[1] == "--once"
+    if args.len() > 1 && !once { fail .Usage }
+    if !std.sys.Fs.exists(file)? { fail .Missing }
+    let .Some(lock) = std.sys.Fs.try_lock_path(file)? else { fail .Busy }
+    defer std.sys.Fs.Lock.release(move lock)
+    let db = load_ledger(file)?
+    let state = replay(db.blocks,db.network)?
+    let dir = "${home}\\inbox"
+    std.sys.Fs.make_dir_all(dir)?
+    let seen = Set<str>.new()
+    for block in db.blocks {
+        for tx in block.txs { let _ = seen.insert(tx_id(tx)) }
+    }
+    std.sys.Stdio.write_out(tr(en,"Узел запущен. Высота: ${db.blocks.len()-1}\n","Node started. Height: ${db.blocks.len()-1}\n"))?
+    let explicit = args.len() > 2
+    if !once {
+        std.sys.Stdio.write_out(tr(en,"Входящие: $dir\nОстановка: Ctrl+C\n","Inbox: $dir\nStop: Ctrl+C\n"))?
+    }
+    let scanned = Map<str,std.sys.Stat>.new()
+    loop {
+        let files = if explicit { args.slice(2,args.len()) } else { pending_files(dir)? }
+        let start = db.blocks.len()
+        let rejected = false
+        for path in files {
+            let .Ok(info) = try std.sys.Fs.stat(path) else {
+                if explicit { fail .Rejected }
+                rejected = true
+                continue
+            }
+            if !explicit && scanned.lookup(path) == Option.Some(info) { continue }
+            if info.kind != .File || info.len > 1048576 {
+                std.sys.Stdio.eprintln(tr(en,"Нужен обычный файл до 1 МиБ: $path","Expected a regular file up to 1 MiB: $path"))
+                if explicit { fail .Rejected }
+                scanned.insert(path.clone(),info)
+                rejected = true
+                continue
+            }
+            let input: Option<str> = try std.sys.Fs.read_text(path)
+            let .Some(raw) = input else {
+                if explicit { fail .Rejected }
+                std.sys.Stdio.eprintln(tr(en,"Не удалось прочитать $path","Cannot read $path"))
+                rejected = true
+                continue
+            }
+            scanned.insert(path.clone(),info)
+            let .Ok(tx) = try std.json.decode<Tx>(raw) else {
+                std.sys.Stdio.eprintln(tr(en,"Неверный JSON: $path","Invalid JSON: $path"))
+                if explicit { fail .Rejected }
+                rejected = true
+                continue
+            }
+            let id = tx_id(tx)
+            if seen.contains(id) {
+                if explicit { fail .WrongNonce }
+                continue
+            }
+            if explicit {
+                extend(mut db,mut state,move tx)?
+            } else {
+                let r = try extend(mut db,mut state,move tx)
+                if r is .Err(reason) {
+                    std.sys.Stdio.eprintln(tr(en,"Отклонено: $path ($reason)","Rejected: $path ($reason)"))
+                    rejected = true
+                    continue
+                }
+            }
+            let _ = seen.insert(move id)
+        }
+        if db.blocks.len() > start {
+            persist(file,db)?
+            for i in start..db.blocks.len() {
+                let id = tx_id(db.blocks[i].txs[0])
+                std.sys.Stdio.write_out(tr(en,"Блок #$i   tx $id\n","Block #$i   tx $id\n"))?
+            }
+        }
+        if once {
+            if rejected { fail .Rejected }
+            std.sys.Stdio.write_out(tr(en,"Добавлено блоков: ${db.blocks.len()-start}\n","Blocks added: ${db.blocks.len()-start}\n"))?
+            return
+        }
+        std.sys.Clock.sleep(std.time.seconds(1))
+    }
+}
+

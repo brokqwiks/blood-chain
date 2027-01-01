@@ -1,0 +1,101 @@
+namespace blood_chain
+
+@derive(std.Json, Eq)
+struct CoinObject {
+    id: str,
+    owner: str,
+    version: u64,
+    amount: u64
+}
+
+priv fn coin_id(network: str, origin: str) -> str needs { BlockHash } {
+    std.enc.hex_32(BlockHash.sha256("blood-coin/v1|$network|$origin"))
+}
+
+@derive(std.Json, Eq)
+struct ProofStep { sibling: str, on_left: bool }
+
+@derive(std.Json, Eq)
+struct ObjectProof {
+    height: u64,
+    block_hash: str,
+    root: str,
+    coin: CoinObject,
+    path: Vec<ProofStep>
+}
+
+priv fn leaf(coin: CoinObject) -> str needs { BlockHash } {
+    let buf = std.bytes.Bytes.new()
+    buf.push_byte(0)
+    field(mut buf,coin.id)
+    field(mut buf,coin.owner)
+    buf.push_u64_be(coin.version)
+    buf.push_u64_be(coin.amount)
+    std.enc.hex_32(BlockHash.sha256(buf))
+}
+
+priv fn branch(left: str, right: str) -> str needs { BlockHash } {
+    let buf = std.bytes.Bytes.new()
+    buf.push_byte(1)
+    field(mut buf,left)
+    field(mut buf,right)
+    std.enc.hex_32(BlockHash.sha256(buf))
+}
+
+priv fn object_proof(coins: Vec<CoinObject>, id: str, height: u64, hash: str) -> Option<ObjectProof>
+    needs { BlockHash } {
+    let layers = Vec<str>.new()
+    let found: Option<u64> = .None
+    for i in 0..coins.len() {
+        layers.push(leaf(coins[i]))
+        if coins[i].id == id { found = .Some(i) }
+    }
+    let .Some(index) = found else { return .None }
+    let coin = coins[index].clone()
+    let path = Vec<ProofStep>.new()
+    let pos = index
+    let level = move layers
+    loop {
+        if level.len() == 1 { break }
+        let other = if pos % 2 == 1 { pos - 1 } else if pos + 1 < level.len() { pos + 1 } else { pos }
+        path.push(ProofStep { sibling: level[other].clone(), on_left: pos % 2 == 1 })
+        level = merkle_level(level)
+        pos /= 2
+    }
+    .Some(ObjectProof { height, block_hash: hash.clone(), root: level[0].clone(), coin, path })
+}
+
+priv fn merkle_level(level: Vec<str>) -> Vec<str> needs { BlockHash } {
+    let next = Vec<str>.new()
+    for i in 0..((level.len()+1)/2) {
+        let j = 2*i
+        let r = if j+1 < level.len() { j+1 } else { j }
+        next.push(branch(level[j],level[r]))
+    }
+    next
+}
+
+priv fn object_root(coins: Vec<CoinObject>) -> str needs { BlockHash } {
+    if coins.is_empty() { return std.enc.hex_32(BlockHash.sha256(b"\x02")) }
+    let level = Vec<str>.new()
+    for coin in coins { level.push(leaf(coin)) }
+    reduce_merkle(move level)
+}
+
+priv fn reduce_merkle(move leaves: Vec<str>) -> str needs { BlockHash } {
+    let level = move leaves
+    loop {
+        if level.len() == 1 { return level[0].clone() }
+        level = merkle_level(level)
+    }
+}
+
+priv fn verify_proof(proof: ObjectProof, root: str) -> bool needs { BlockHash } {
+    let digest = leaf(proof.coin)
+    for step in proof.path {
+        if !is_address(step.sibling) { return false }
+        digest = if step.on_left { branch(step.sibling,digest) } else { branch(digest,step.sibling) }
+    }
+    digest == root && proof.root == root
+}
+

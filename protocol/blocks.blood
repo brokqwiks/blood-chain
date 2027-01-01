@@ -13,7 +13,7 @@ pub struct Block {
 pub enum ChainError {
     HeightOverflow, InvalidChain, WrongHeight, WrongParent, WrongHash,
     WrongNetwork, InvalidAddress, MalformedTx, InvalidAmount, WrongNonce,
-    Overflow, InvalidSignature, BlockLimit
+    Overflow, InvalidSignature, BlockLimit, InvalidCoinInput
 }
 
 priv fn field(mut buf: std.bytes.Bytes, s: str) {
@@ -41,7 +41,7 @@ pub fn create_genesis(network: str) -> Block needs { BlockHash } {
     let first = Block {
         height: 0,
         parent: "0000000000000000000000000000000000000000000000000000000000000000",
-        data: "genesis|$network|100",
+        data: "genesis|$network|$GENESIS_BALANCE",
         txs: Vec<Tx>.new(), hash: ""
     }
     first.hash = calculate_hash(first)
@@ -51,7 +51,7 @@ pub fn create_genesis(network: str) -> Block needs { BlockHash } {
 pub fn create_block(previous: Block, move data: str, move txs: Vec<Tx>) -> Block
     needs { BlockHash } fails { ChainError } {
     if previous.height == std.u64.MAX { fail .HeightOverflow }
-    if txs.len() > 64 || data.len() > 1024 { fail .BlockLimit }
+    if txs.len() > MAX_BLOCK_PAYMENTS || data.len() > MAX_BLOCK_DATA_BYTES { fail .BlockLimit }
     let next = Block {
         height: previous.height + 1,
         parent: previous.hash.clone(),
@@ -61,37 +61,4 @@ pub fn create_block(previous: Block, move data: str, move txs: Vec<Tx>) -> Block
     next
 }
 
-priv fn execute(mut state: Map<str, Account>, network: str, previous: Block, block: Block)
-    needs { BlockHash, Signatures } fails { ChainError } {
-    if previous.height == std.u64.MAX || block.height != previous.height + 1 { fail .WrongHeight }
-    if block.parent != previous.hash { fail .WrongParent }
-    if block.txs.len() > 64 || block.data.len() > 1024 { fail .BlockLimit }
-    if block.hash != calculate_hash(block) { fail .WrongHash }
-    for tx in block.txs { apply_tx(mut state, network, tx)? }
-}
-
-pub fn replay(chain: Vec<Block>, network: str) -> Map<str, Account>
-    needs { BlockHash, Signatures } fails { ChainError } {
-    if !is_address(network) || chain.is_empty() || chain[0] != create_genesis(network) {
-        fail .InvalidChain
-    }
-    let state = Map<str, Account>.new()
-    state.insert(network.clone(), Account { balance: 100 })
-    for i in 1..chain.len() {
-        execute(mut state, network, chain[i - 1], chain[i])?
-    }
-    state
-}
-
-pub fn add_block(mut chain: Vec<Block>, network: str, move candidate: Block)
-    needs { BlockHash, Signatures } fails { ChainError } {
-    let state = replay(chain, network)?
-    execute(mut state, network, chain[chain.len() - 1], candidate)?
-    chain.push(move candidate)
-}
-
-pub fn validate_chain(chain: Vec<Block>, network: str) -> bool needs { BlockHash, Signatures } {
-    let result = try replay(chain, network)
-    result.is_ok()
-}
 

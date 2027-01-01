@@ -1,0 +1,145 @@
+namespace blood_chain
+
+@derive(std.Json, Eq)
+struct Head {
+    version: u64,
+    network: str,
+    height: u64,
+    hash: str,
+    transactions: u64
+}
+
+@derive(std.Json)
+struct TxLocation { height: u64, hash: str }
+
+priv fn head_path(root: str) -> str { std.path.join(root,"head.json") }
+
+priv fn block_path(root: str, height: u64) -> str {
+    let dir = std.path.join(root,"blocks")
+    std.path.join(std.path.join(dir,"${height / 1024}"),"$height.json")
+}
+
+priv fn tx_path(root: str, id: str) -> str {
+    std.path.join(std.path.join(std.path.join(root,"transactions"),id[..2].clone()),"$id.json")
+}
+
+priv fn store_block(root: str, block: Block) needs { std.sys.Fs, BlockHash } fails { std.sys.IoError } {
+    let dir = std.path.join(std.path.join(root,"blocks"),"${block.height / 1024}")
+    std.sys.Fs.make_dir_all(dir)?
+    std.sys.Fs.write(block_path(root,block.height),std.bytes.of_str(std.json.encode(block)))?
+    for tx in block.txs {
+        let id = tx_id(tx)
+        let shard = std.path.join(std.path.join(root,"transactions"),id[..2].clone())
+        std.sys.Fs.make_dir_all(shard)?
+        let row = TxLocation { height: block.height, hash: block.hash.clone() }
+        std.sys.Fs.write(tx_path(root,id),std.bytes.of_str(std.json.encode(row)))?
+    }
+}
+
+priv fn commit_head(root: str, head: Head) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.write(head_path(root),std.bytes.of_str(std.json.encode(head)))?
+}
+
+priv fn read_head(root: str) -> Head needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad, NodeError } {
+    let head = std.json.decode<Head>(std.sys.Fs.read_text(head_path(root))?)?
+    if head.version != 2 || !is_address(head.hash) || !is_address(head.network) || head.height == std.u64.MAX {
+        fail .BadFormat
+    }
+    head
+}
+
+priv fn read_block(root: str, head: Head, height: u64) -> Block needs { std.sys.Fs, BlockHash }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad, NodeError, ChainError } {
+    if height > head.height { fail .MissingBlock }
+    let b = std.json.decode<Block>(std.sys.Fs.read_text(block_path(root,height))?)?
+    if b.height != height { fail .WrongHeight }
+    if b.hash != calculate_hash(b) || (height == head.height && b.hash != head.hash) { fail .WrongHash }
+    if height == 0 && b != create_genesis(head.network) { fail .InvalidChain }
+    b
+}
+
+priv fn recover_full(root: str, head: Head) -> (Map<str,Account>, Map<str,Vec<CoinObject>>, Block)
+    needs { std.sys.Fs, BlockHash, Signatures }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad, NodeError, ChainError } {
+    recover_from(root,head,"")?
+}
+
+priv fn recover_from(root: str, head: Head, trusted: str) -> (Map<str,Account>, Map<str,Vec<CoinObject>>, Block)
+    needs { std.sys.Fs, BlockHash, Signatures }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad, NodeError, ChainError } {
+    let tip = read_block(root,head,0)?
+    let count: u64 = 0
+    if !trusted.is_empty() {
+        let snap = std.json.decode<StateSnapshot>(std.sys.Fs.read_text(snapshot_path(root))?)?
+        let (state,coins) = restore_snapshot(snap,trusted,head)?
+        tip = read_block(root,head,snap.checkpoint.height)?
+        if tip.hash != snap.checkpoint.block_hash { fail .BadSnapshot }
+        count = snap.checkpoint.transactions
+        return apply_tail(root,head,move state,move coins,move tip,count)?
+    }
+    let state = Map<str,Account>.new()
+    let coins = initial_coins(head.network)
+    state.insert(head.network.clone(),Account { balance: GENESIS_BALANCE })
+    apply_tail(root,head,move state,move coins,move tip,count)?
+}
+
+priv fn apply_tail(root: str, head: Head, move balances: Map<str,Account>,
+    move wallets: Map<str,Vec<CoinObject>>, move anchor: Block, initial_count: u64)
+    -> (Map<str,Account>,Map<str,Vec<CoinObject>>,Block)
+    needs { std.sys.Fs, BlockHash, Signatures }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad, NodeError, ChainError } {
+    let state = move balances
+    let coins = move wallets
+    let tip = move anchor
+    let count = initial_count
+    for i in (tip.height+1)..=head.height {
+        let b = read_block(root,head,i)?
+        execute_objects(mut state,mut coins,head.network,tip,b)?
+        count += b.txs.len()
+        tip = move b
+    }
+    if count != head.transactions { fail .BadFormat }
+    (move state,move coins,move tip)
+}
+
+priv fn recover(root: str, head: Head) -> (Map<str,Account>,Block)
+    needs { std.sys.Fs, BlockHash, Signatures }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad, NodeError, ChainError } {
+    let (accounts,_,tip) = recover_full(root,head)?
+    (move accounts,move tip)
+}
+
+priv fn migrate(root: str, legacy: LedgerFile) -> Head
+    needs { std.sys.Fs, BlockHash, Signatures } fails { std.sys.IoError, ChainError } {
+    let _ = replay(legacy.blocks,legacy.network)?
+    let count: u64 = 0
+    for block in legacy.blocks {
+        store_block(root,block)?
+        count += block.txs.len()
+    }
+    let last = legacy.blocks[legacy.blocks.len()-1]
+    let head = Head { version: 2, network: legacy.network.clone(), height: last.height,
+                      hash: last.hash.clone(), transactions: count }
+    commit_head(root,head)?
+    head
+}
+
+priv fn indexed_tx(root: str, head: Head, id: str) -> Option<Block> needs { std.sys.Fs, BlockHash }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad, NodeError, ChainError } {
+    let path = tx_path(root,id)
+    if !std.sys.Fs.exists(path)? { return .None }
+    let row = std.json.decode<TxLocation>(std.sys.Fs.read_text(path)?)?
+    if row.height > head.height { return .None }
+    let block = read_block(root,head,row.height)?
+    if row.hash != block.hash { return .None }
+    for tx in block.txs {
+        if tx_id(tx) == id { return .Some(block) }
+    }
+    .None
+}
+
+
+
+
+

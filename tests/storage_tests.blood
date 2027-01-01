@@ -1,0 +1,42 @@
+namespace blood_chain
+
+test "commit head gates staged blocks and transaction index" {
+    provide { std.sys.Random.Live, std.sys.MemFs, BlockHash.Native, Signatures.MLDSA65 } {
+        std.sys.Fs.make_dir_all("node")?
+        let tx = demo_tx()?
+        let legacy = initial_ledger(tx.network)?
+        let head = migrate("node",legacy)?
+        let batch: Vec<Tx> = [tx.clone()]
+        let block = create_block(legacy.blocks[0],"",move batch)?
+        store_block("node",block)?
+        let old = read_head("node")?
+        let id = tx_id(tx)
+        assert old == head
+        assert indexed_tx("node",old,id)?.is_none()
+        let outside: Option<Block> = try read_block("node",old,1)
+        assert outside.is_none()
+        let next = Head { version: 2, network: tx.network.clone(), height: 1, hash: block.hash.clone(), transactions: 1 }
+        commit_head("node",next)?
+        let actual = read_head("node")?
+        let (state,tip) = recover("node",actual)?
+        assert actual == next
+        assert tip == block
+        assert account(state,tx.recipient).balance == 25
+        assert indexed_tx("node",actual,id)?.is_some()
+    }
+}
+
+test "execution discards touched accounts when a later payment fails" {
+    provide { std.sys.Host, BlockHash.Native, Signatures.MLDSA65 } {
+        let tx = demo_tx()?
+        let legacy = initial_ledger(tx.network)?
+        let state = replay(legacy.blocks,legacy.network)?
+        let batch: Vec<Tx> = [tx.clone(),tx.clone()]
+        let block = create_block(legacy.blocks[0],"",move batch)?
+        let invalid = try execute(mut state,legacy.network,legacy.blocks[0],block)
+        assert invalid is .Err(.WrongNonce)
+        assert account(state,tx.sender).balance == 100
+        assert account(state,tx.recipient).balance == 0
+    }
+}
+

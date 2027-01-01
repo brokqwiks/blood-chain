@@ -1,0 +1,134 @@
+namespace blood_chain
+
+@derive(std.Json)
+struct HistoricalProof {
+    height: u64,
+    block_hash: str,
+    root: str,
+    coin: CoinObject,
+    siblings: Vec<Vec<str>>
+}
+
+priv fn empty_branch() -> Vec<str> { Vec<str>.filled(16,"") }
+
+priv fn hex_slot(id: str, depth: u64) -> u64 {
+    let b = id.byte(depth).to_u64()
+    if b < 58 { b-48 } else { b-87 }
+}
+
+priv fn radix_hash(children: Vec<str>) -> str needs { BlockHash } {
+    let buf = std.bytes.Bytes.new()
+    buf.push_byte(3)
+    let nonempty = false
+    for hash in children {
+        if !hash.is_empty() { nonempty = true }
+        field(mut buf,hash)
+    }
+    if !nonempty { return "" }
+    std.enc.hex_32(BlockHash.sha256(buf))
+}
+
+priv fn tree_node(mut db: bsqlite.Database, hash: str) -> Vec<str>
+    needs { std.sys.Fs, BlockHash } fails { NodeError, bsqlite.Error, std.json.Bad } {
+    if hash.is_empty() { return empty_branch() }
+    let params: Vec<bsqlite.OwnedVal> = [.text(hash)]
+    let rows = db.query_params("SELECT body FROM merkle_nodes WHERE hash = ?",params)?
+    let children = std.json.decode<Vec<str>>(text_cell(rows,0,0)?)?
+    if children.len() != 16 || radix_hash(children) != hash { fail .BadObjectDb }
+    children
+}
+
+priv fn tree_update(mut db: bsqlite.Database, root: str, id: str, next: Option<CoinObject>) -> str
+    needs { std.sys.Fs, BlockHash } fails { NodeError, bsqlite.Error, std.json.Bad } {
+    let path = Vec<Vec<str>>.new()
+    let h = root.clone()
+    for depth in 0..64 {
+        let children = tree_node(mut db,h)?
+        h = children[hex_slot(id,depth)].clone()
+        path.push(move children)
+    }
+    h = ""
+    if next is .Some(coin) {
+        h = leaf(coin)
+        let values: Vec<bsqlite.OwnedVal> = [.text(h),.text(std.json.encode(coin))]
+        let _ = db.exec_params("INSERT OR IGNORE INTO merkle_coins(hash,body) VALUES(?,?)",values)?
+    }
+    for i in 0..64 {
+        let depth = 63-i
+        path[depth][hex_slot(id,depth)] = h.clone()
+        h = radix_hash(path[depth])
+        if !h.is_empty() {
+            let values: Vec<bsqlite.OwnedVal> = [.text(h),.text(std.json.encode(path[depth]))]
+            let _ = db.exec_params("INSERT OR IGNORE INTO merkle_nodes(hash,body) VALUES(?,?)",values)?
+        }
+    }
+    h
+}
+
+priv fn save_tree_root(mut db: bsqlite.Database, height: u64, root: str)
+    needs { std.sys.Fs } fails { bsqlite.Error } {
+    let values: Vec<bsqlite.OwnedVal> = [.text("$height"),.text(root)]
+    let _ = db.exec_params("INSERT INTO merkle_roots(height,root) VALUES(?,?)",values)?
+}
+
+priv fn tree_root_at(mut db: bsqlite.Database, height: u64) -> str
+    needs { std.sys.Fs } fails { NodeError, bsqlite.Error } {
+    let params: Vec<bsqlite.OwnedVal> = [.text("$height")]
+    let rows = db.query_params("SELECT root FROM merkle_roots WHERE height = ?",params)?
+    text_cell(rows,0,0)?
+}
+
+priv fn historical_proof(mut db: bsqlite.Database, block: Block, root: str, id: str) -> HistoricalProof
+    needs { std.sys.Fs, BlockHash } fails { NodeError, bsqlite.Error, std.json.Bad } {
+    let h = root.clone()
+    let siblings = Vec<Vec<str>>.new()
+    for depth in 0..64 {
+        if h.is_empty() { fail .MissingObject }
+        let children = tree_node(mut db,h)?
+        let slot = hex_slot(id,depth)
+        h = children[slot].clone()
+        children[slot] = ""
+        siblings.push(move children)
+    }
+    if h.is_empty() { fail .MissingObject }
+    let params: Vec<bsqlite.OwnedVal> = [.text(h)]
+    let rows = db.query_params("SELECT body FROM merkle_coins WHERE hash = ?",params)?
+    let coin = std.json.decode<CoinObject>(text_cell(rows,0,0)?)?
+    if coin.id != id || leaf(coin) != h { fail .BadObjectDb }
+    HistoricalProof { height: block.height, block_hash: block.hash.clone(), root: root.clone(), coin, siblings }
+}
+
+priv fn verify_historical(mut proof: HistoricalProof, root: str) -> bool needs { BlockHash } {
+    let c = proof.coin
+    if !is_address(c.id) || !is_address(c.owner) || c.version == 0 || c.amount == 0 ||
+        !is_address(root) || proof.root != root || proof.siblings.len() != 64 { return false }
+    let h = leaf(c)
+    for i in 0..64 {
+        let depth = 63-i
+        if proof.siblings[depth].len() != 16 { return false }
+        let index = hex_slot(c.id,depth)
+        if !proof.siblings[depth][index].is_empty() { return false }
+        for sibling in proof.siblings[depth] {
+            if !sibling.is_empty() && !is_address(sibling) { return false }
+        }
+        proof.siblings[depth][index] = h.clone()
+        h = radix_hash(proof.siblings[depth])
+    }
+    h == root
+}
+
+priv fn radix_subtree(coins: Vec<CoinObject>, depth: u64, first: u64, end: u64) -> str needs { BlockHash } {
+    if first == end { return "" }
+    if depth == 64 { return leaf(coins[first]) }
+    let children = empty_branch()
+    let pos = first
+    for slot in 0..16 {
+        let start = pos
+        loop {
+            if pos == end || hex_slot(coins[pos].id,depth) != slot { break }
+            pos += 1
+        }
+        if start != pos { children[slot] = radix_subtree(coins,depth+1,start,pos) }
+    }
+    radix_hash(children)
+}

@@ -7,6 +7,16 @@ priv fn describe_tx(tx: Tx, height: u64, en: bool) -> str needs { BlockHash } {
         "  tx $id\n  Block #$height   amount = ${tx.amount}   nonce = ${tx.nonce}\n  From: ${tx.sender}\n  To:   ${tx.recipient}\n")
 }
 
+priv fn describe_block(block: Block, network: str, en: bool) -> str needs { BlockHash } {
+    let h = block.height
+    let text = tr(en,
+        "  Блок #$h\n  Хеш: ${block.hash}\n  Родитель: ${block.parent}\n  Переводов: ${block.txs.len()}\n",
+        "  Block #$h\n  Hash: ${block.hash}\n  Parent: ${block.parent}\n  Payments: ${block.txs.len()}\n")
+    if h == 0 { text.push("  Genesis: $network (+100)\n") }
+    for tx in block.txs { text.push(describe_tx(tx,h,en)) }
+    text
+}
+
 priv fn query(db: LedgerFile, state: Map<str, Account>, op: str, key: str, en: bool)
     -> str needs { BlockHash } fails { NodeError, ChainError } {
     if op == "block" {
@@ -14,12 +24,7 @@ priv fn query(db: LedgerFile, state: Map<str, Account>, op: str, key: str, en: b
         let .Some(h) = parsed else { fail .BadHeight }
         if h >= db.blocks.len() { fail .MissingBlock }
         let block = db.blocks[h]
-        let text = tr(en,
-            "  Блок #$h\n  Хеш: ${block.hash}\n  Родитель: ${block.parent}\n  Переводов: ${block.txs.len()}\n",
-            "  Block #$h\n  Hash: ${block.hash}\n  Parent: ${block.parent}\n  Payments: ${block.txs.len()}\n")
-        if h == 0 { text.push("  Genesis: ${db.network} (+100)\n") }
-        for tx in block.txs { text.push(describe_tx(tx,h,en)) }
-        return text
+        return describe_block(block,db.network,en)
     }
     if op == "tx" {
         if !is_address(key) { fail .BadId }
@@ -59,26 +64,87 @@ priv fn node_cli(args: Vec<str>, en: bool, color: bool)
     needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Tty, std.sys.Random, BlockHash, Signatures }
     fails { NodeError, ChainError, WalletError, std.sys.IoError, std.os.Errno, std.Malformed, std.json.Bad } {
     let home = node_home()?
-    let file = "${home}\\chain.json"
+    let file = std.path.join(home,"chain.json")
     let op = args[0].clone()
     if op == "init" { return initialize(home,file,args,en)? }
     if op == "start" { return start_node(home,file,args,en)? }
     if args.len() != (if op == "status" { 1 } else { 2 }) { fail .Usage }
-    let db = load_ledger(file)?
-    let state = replay(db.blocks,db.network)?
-    if op == "status" {
-        let active = writer_active(file)?
-        let label = if active { tr(en,"запущен","running") } else { tr(en,"остановлен","stopped") }
-        let height = db.blocks.len()-1
-        let tip = db.blocks[height].hash.clone()
-        let count: u64 = 0
-        for block in db.blocks { count += block.txs.len() }
-        std.sys.Stdio.write_out(banner(en,color))?
-        std.sys.Stdio.write_out(tr(en,
-            "  Узел: $label\n  Сеть: ${db.network}\n  Высота: $height   Блоков: ${db.blocks.len()}   Переводов: $count\n  Последний хеш: $tip\n  Данные: $home\n  История проверена\n",
-            "  Node: $label\n  Network: ${db.network}\n  Height: $height   Blocks: ${db.blocks.len()}   Payments: $count\n  Tip hash: $tip\n  Data: $home\n  Replay OK\n"))?
-        return
+    if !std.sys.Fs.exists(head_path(home))? {
+        let db = load_ledger(file)?
+        let state = replay(db.blocks,db.network)?
+        if op == "status" {
+            let count: u64 = 0
+            for b in db.blocks { count += b.txs.len() }
+            let h = db.blocks.len()-1
+            let head = Head { version: 1, network: db.network.clone(), height: h,
+                              hash: db.blocks[h].hash.clone(), transactions: count }
+            return show_status(home,file,head,en,color)?
+        }
+        return std.sys.Stdio.write_out(query(db,state,op,args[1],en)?)?
     }
-    std.sys.Stdio.write_out(query(db,state,op,args[1],en)?)?
+
+    let head = read_head(home)?
+    if op == "status" {
+        let _ = read_block(home,head,head.height)?
+        return show_status(home,file,head,en,color)?
+    }
+    let key = args[1].clone()
+    if op == "block" {
+        let parsed: Option<u64> = try std.num.parse_u64(key)
+        let .Some(h) = parsed else { fail .BadHeight }
+        return std.sys.Stdio.write_out(describe_block(read_block(home,head,h)?,head.network,en))?
+    }
+    if op == "tx" {
+        if !is_address(key) { fail .BadId }
+        let .Some(b) = indexed_tx(home,head,key)? else { fail .MissingTx }
+        for tx in b.txs {
+            if tx_id(tx) == key {
+                let info = describe_tx(tx,b.height,en)
+                return std.sys.Stdio.write_out("${info}  ${tr(en,"Хеш блока","Block hash")}: ${b.hash}\n")?
+            }
+        }
+        fail .MissingTx
+    }
+    if !is_address(key) { fail .InvalidAddress }
+    if op == "balance" {
+        let (state,_) = recover(home,head)?
+        return std.sys.Stdio.write_out(describe_balance(state,key,en))?
+    }
+    if key == head.network { std.sys.Stdio.write_out("  #0   +100   Genesis\n")? }
+    let found = key == head.network
+    let parent = read_block(home,head,0)?.hash.clone()
+    for i in 1..=head.height {
+        let b = read_block(home,head,i)?
+        if b.parent != parent { fail .WrongParent }
+        for tx in b.txs {
+            if tx.sender == key || tx.recipient == key {
+                found = true
+                std.sys.Stdio.write_out(activity(tx,b.height,key))?
+            }
+        }
+        parent = b.hash.clone()
+    }
+    if !found { std.sys.Stdio.write_out(tr(en,"  Операций нет.\n","  No activity.\n"))? }
 }
 
+priv fn show_status(root: str, file: str, head: Head, en: bool, color: bool)
+    needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let label = if writer_active(file)? { tr(en,"запущен","running") } else { tr(en,"остановлен","stopped") }
+    std.sys.Stdio.write_out(banner(en,color))?
+    std.sys.Stdio.write_out(tr(en,
+        "  Узел: $label\n  Сеть: ${head.network}\n  Высота: ${head.height}   Блоков: ${head.height+1}   Переводов: ${head.transactions}\n  Последний хеш: ${head.hash}\n  Данные: $root\n",
+        "  Node: $label\n  Network: ${head.network}\n  Height: ${head.height}   Blocks: ${head.height+1}   Payments: ${head.transactions}\n  Tip hash: ${head.hash}\n  Data: $root\n"))?
+}
+
+priv fn describe_balance(state: Map<str, Account>, key: str, en: bool) -> str {
+    let a = account(state,key)
+    tr(en,
+        "  $key\n  Баланс: ${a.balance}\n  Следующий nonce: ${a.nonce}\n",
+        "  $key\n  Balance: ${a.balance}\n  Next nonce: ${a.nonce}\n")
+}
+
+priv fn activity(tx: Tx, height: u64, key: str) -> str needs { BlockHash } {
+    let sign = if key == tx.sender { "-" } else { "+" }
+    let peer = if key == tx.sender { tx.recipient.clone() } else { tx.sender.clone() }
+    "  #$height   ${sign}${tx.amount}   $peer\n    tx ${tx_id(tx)}\n"
+}

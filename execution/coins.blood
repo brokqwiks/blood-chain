@@ -1,0 +1,82 @@
+namespace blood_chain
+
+@derive(std.Json, Eq)
+pub struct CoinInput { id: str, version: u64 }
+
+struct CoinSpend { id: str, remainder: Option<CoinObject> }
+
+priv fn genesis_coin(network: str) -> CoinObject needs { BlockHash } {
+    CoinObject { id: coin_id(network,"genesis"), owner: network.clone(), version: 1, amount: GENESIS_BALANCE }
+}
+
+priv fn received_coin(network: str, tx: Tx) -> CoinObject needs { BlockHash } {
+    CoinObject { id: coin_id(network,tx_id(tx)), owner: tx.recipient.clone(), version: 1, amount: tx.amount }
+}
+
+priv fn coin_plan(owned: Vec<CoinObject>, tx: Tx) -> Vec<CoinSpend> fails { ChainError } {
+    let changes = Vec<CoinSpend>.new()
+    let inputs = tx.inputs.len()
+    let explicit = inputs != 0
+    let size = if explicit { inputs } else { owned.len() }
+    let remaining = tx.amount
+    let used = Set<str>.new()
+    for i in 0..size {
+        if remaining == 0 {
+            if explicit { fail .InvalidCoinInput }
+            break
+        }
+        let coin = if explicit {
+            let input = tx.inputs[i]
+            let match_coin: Option<CoinObject> = .None
+            for coin in owned {
+                if coin.id == input.id && coin.version == input.version {
+                    match_coin = .Some(coin.clone())
+                    break
+                }
+            }
+            let .Some(selected) = match_coin else { fail .InvalidCoinInput }
+            selected
+        } else { owned[i].clone() }
+        if coin.owner != tx.sender || !used.insert(coin.id.clone()) { fail .InvalidCoinInput }
+        let value = coin.amount
+        let change: Option<CoinObject> = .None
+        if remaining < value {
+            if coin.version == std.u64.MAX { fail .Overflow }
+            coin.amount -= remaining
+            coin.version += 1
+            remaining = 0
+            change = .Some(coin.clone())
+        } else {
+            remaining -= value
+        }
+        changes.push(CoinSpend { id: coin.id.clone(), remainder: move change })
+    }
+    if remaining != 0 { fail .InvalidCoinInput }
+    changes
+}
+
+priv fn sort_coins(mut coins: Vec<CoinObject>) {
+    coins.sort_by { a,b => a.id.cmp(b.id) }
+}
+
+priv fn stage_coins(mut wallets: Map<str,Vec<CoinObject>>, all: Map<str,Vec<CoinObject>>, tx: Tx)
+    needs { BlockHash } fails { ChainError } {
+    let owned = wallets.lookup(tx.sender) ?? (all.lookup(tx.sender) ?? Vec<CoinObject>.new())
+    let plan = coin_plan(owned,tx)?
+    let set = Map<str,Option<CoinObject>>.new()
+    for change in plan { set.insert(change.id.clone(),change.remainder.clone()) }
+    let next = Vec<CoinObject>.new()
+    for coin in owned {
+        match set.lookup(coin.id) {
+            .None => next.push(coin.clone()),
+            .Some(.None) => (),
+            .Some(.Some(rest)) => next.push(move rest)
+        }
+    }
+    wallets.insert(tx.sender.clone(),move next)
+    let target = wallets.lookup(tx.recipient) ?? (all.lookup(tx.recipient) ?? Vec<CoinObject>.new())
+    target.push(received_coin(tx.network,tx))
+    sort_coins(mut target)
+    wallets.insert(tx.recipient.clone(),move target)
+}
+

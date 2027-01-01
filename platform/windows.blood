@@ -10,7 +10,7 @@ extern service Win {
     fn set_mode(handle: u64, mode: u32) -> i32 = "SetConsoleMode"
 }
 
-priv fn color_enabled(id: i32) -> bool needs { Win, std.sys.Env } {
+priv fn windows_color(id: i32) -> bool needs { Win, std.sys.Env } {
     if std.sys.Env.var("NO_COLOR").is_some() { return false }
     let h = Win.std_handle(id)
     let mode: u32 = 0
@@ -19,7 +19,7 @@ priv fn color_enabled(id: i32) -> bool needs { Win, std.sys.Env } {
 }
 
 @derive(Copy,Show)
-enum SetupError { PathRead, PathWrite, Location }
+enum SetupError { PathRead, PathWrite, Location, ManualInstall }
 
 priv fn append_path(old: str, dir: str) -> str {
     for entry in old.split(";") {
@@ -29,7 +29,7 @@ priv fn append_path(old: str, dir: str) -> str {
     "$old;$dir"
 }
 
-priv fn install(en: bool) needs { Win, std.sys.Env, std.sys.Fs, std.sys.Stdio }
+priv fn windows_install(en: bool) needs { Win, std.sys.Env, std.sys.Fs, std.sys.Stdio }
     fails { SetupError, std.sys.IoError } {
     let root = std.sys.Env.var("LOCALAPPDATA") ?? ""
     if root.is_empty() || root.contains(";") { fail .Location }
@@ -72,5 +72,6 @@ priv fn install(en: bool) needs { Win, std.sys.Env, std.sys.Fs, std.sys.Stdio }
     }
     std.sys.Stdio.write_out(tr(en,"Установлено: $dest\nОткройте новый терминал и введите blood-chain\n","Installed: $dest\nOpen a new terminal and run blood-chain\n"))?
 }
+
 
 

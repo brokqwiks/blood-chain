@@ -1,0 +1,20 @@
+namespace blood_chain
+
+service Platform {
+    fn color(id: i32) -> bool
+    fn install(en: bool) fails { SetupError, std.sys.IoError }
+}
+
+layer Platform.Windows: Platform needs { Win, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    fn color(id: i32) -> bool { windows_color(id) }
+    fn install(en: bool) fails { SetupError, std.sys.IoError } { windows_install(en)? }
+}
+
+layer Platform.Posix: Platform needs { std.sys.Env, std.sys.Stdio } {
+    fn color(id: i32) -> bool {
+        if std.sys.Env.var("NO_COLOR").is_some() || (std.sys.Env.var("TERM") ?? "") == "dumb" { return false }
+        std.sys.Stdio.is_tty(if id == -11 { 1 } else { 2 })
+    }
+
+    fn install(_en: bool) fails { SetupError } { fail .ManualInstall }
+}

@@ -1,0 +1,59 @@
+namespace blood_chain
+
+test "object Merkle inclusion rejects changed coin and wrong root" {
+    provide { BlockHash.Native } {
+        let coins = Vec<CoinObject>.new()
+        coins.push(CoinObject { id: coin_id(TEST_NET,"a"), owner: TEST_NET, version: 1, amount: 20 })
+        coins.push(CoinObject { id: coin_id(TEST_NET,"b"), owner: TEST_NET, version: 2, amount: 30 })
+        coins.push(CoinObject { id: coin_id(TEST_NET,"c"), owner: TEST_NET, version: 3, amount: 50 })
+        let root = object_root(coins)
+        for coin in coins {
+            let .Some(proof) = object_proof(coins,coin.id,1,TEST_NET) else { assert false; return }
+            assert verify_proof(proof,root)
+            assert !verify_proof(proof,TEST_NET)
+            proof.coin.amount += 1
+            assert !verify_proof(proof,root)
+        }
+        let missing = object_proof(coins,TEST_NET,1,TEST_NET)
+        assert missing.is_none()
+    }
+}
+
+test "SQLite object spends preserve coin supply across multiple inputs" {
+    provide { std.sys.Host, BlockHash.Native, Signatures.MLDSA65 } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = dir.path()
+        let alice = std.sys.Random.bytes(96)?
+        let bob = std.sys.Random.bytes(96)?
+        let a = card_for(alice)
+        let b = card_for(bob)
+        let net = a.address.clone()
+        let legacy = initial_ledger(net)?
+        let mut_state = replay(legacy.blocks,net)?
+        let tx1 = transfer(alice,b,net,30,0,"a")?
+        let tx2 = transfer(alice,b,net,20,1,"b")?
+        let tx3 = transfer(bob,a,net,50,0,"c")?
+        extend(mut legacy,mut mut_state,tx1)?
+        extend(mut legacy,mut mut_state,tx2)?
+        let at2 = migrate(root,legacy)?
+        sync_objects(root,at2,false)?
+        extend(mut legacy,mut mut_state,tx3)?
+        let at3 = migrate(root,legacy)?
+        sync_objects(root,at3,false)?
+        let db = bsqlite.Database.open(objects_path(root))?
+        defer bsqlite.Database.close(move db)
+        let .Some(mark) = marker(mut db)? else { assert false; return }
+        assert mark.height == 3 && mark.hash == at3.hash
+        let live = query_coins(mut db,"SELECT id,owner,body FROM coins ORDER BY id",Vec<bsqlite.OwnedVal>.new())?
+        assert live.len() == 2
+        let total: u64 = 0
+        for coin in live {
+            assert coin.owner == a.address
+            total += coin.amount
+        }
+        assert total == 100
+        assert account(mut_state,a.address).balance == total
+        assert account(mut_state,b.address).balance == 0
+    }
+}

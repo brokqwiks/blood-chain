@@ -1,0 +1,111 @@
+namespace blood_chain
+
+priv fn refresh_objects(root: str, head: Head, en: bool) -> bool
+    needs { std.sys.Fs, std.sys.Stdio, BlockHash } {
+    try {
+        sync_objects(root,head,false)?
+        true
+    } catch {
+        _ => {
+            std.sys.Stdio.eprintln(tr(en,
+                "Индекс объектов недоступен. Команда для восстановления — objects-rebuild.",
+                "Object index unavailable. Run objects-rebuild to refresh it."))
+            false
+        }
+    }
+}
+
+priv fn objects_cli(args: Vec<str>, en: bool)
+    needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, BlockHash, Signatures }
+    fails { WalletError, NodeError, bsqlite.Error, ChainError, std.sys.IoError, std.Malformed, std.json.Bad } {
+    let op = args[0].clone()
+    if op == "verify-proof-at" {
+        if args.len() != 3 || !is_address(args[2]) { fail WalletError.Usage }
+        let info = std.sys.Fs.stat(args[1])?
+        if info.kind != .File || info.len > 1048576 { fail .InvalidObjectProof }
+        let proof = std.json.decode<HistoricalProof>(std.sys.Fs.read_text(args[1])?)?
+        if !verify_historical(mut proof,args[2]) { fail .InvalidObjectProof }
+        std.sys.Stdio.write_out(tr(en,"Историческое доказательство проверено.\n","Historical proof verified.\n"))?
+        return
+    }
+    if op == "verify-proof" {
+        if args.len() != 3 || !is_address(args[2]) { fail WalletError.Usage }
+        let info = std.sys.Fs.stat(args[1])?
+        if info.kind != .File || info.len > 1048576 { fail .InvalidObjectProof }
+        let proof = std.json.decode<ObjectProof>(std.sys.Fs.read_text(args[1])?)?
+        if proof.path.len() > 64 || !is_address(proof.coin.id) || !is_address(proof.coin.owner) ||
+           proof.coin.version == 0 || proof.coin.amount == 0 || !verify_proof(proof,args[2]) {
+            fail .InvalidObjectProof
+        }
+        std.sys.Stdio.write_out(tr(en,"Включение объекта подтверждено указанным корнем.\n","Object inclusion verified against the supplied root.\n"))?
+        return
+    }
+    let takes_key = op == "objects" || op == "object" || op == "proof"
+    let expected: u64 = if op == "proof-at" { 3 } else if takes_key || op == "merkle-at" { 2 } else { 1 }
+    if args.len() != expected { fail WalletError.Usage }
+    let root = node_home()?
+    let hdr = head_path(root)
+    if !std.sys.Fs.exists(hdr)? { fail .ObjectsBehind }
+    if op == "objects-rebuild" {
+        let .Some(lock) = std.sys.Fs.try_lock_path(std.path.join(root,"chain.json"))? else { fail NodeError.Busy }
+        defer std.sys.Fs.Lock.release(move lock)
+        let head = read_head(root)?
+        let _ = recover(root,head)?
+        sync_objects(root,head,true)?
+        std.sys.Stdio.write_out(tr(en,"Реестр объектов восстановлен.\n","Object registry rebuilt.\n"))?
+        return
+    }
+    let head = read_head(root)?
+    let dbfile = objects_path(root)
+    if !std.sys.Fs.exists(dbfile)? { fail .ObjectsBehind }
+    let db = bsqlite.Database.open(dbfile)?
+    defer bsqlite.Database.close(move db)
+    let .Some(saved) = marker(mut db)? else { fail .ObjectsBehind }
+    if saved.height != head.height || saved.hash != head.hash || saved.network != head.network {
+        fail .ObjectsBehind
+    }
+    if op == "merkle-at" || op == "proof-at" {
+        if saved.schema < 3 { fail .ObjectsBehind }
+        let idx: u64 = if op == "proof-at" { 2 } else { 1 }
+        let height = std.num.parse_u64(args[idx]) ?? std.u64.MAX
+        let block = read_block(root,head,height)?
+        let digest = tree_root_at(mut db,height)?
+        if op == "merkle-at" {
+            std.sys.Stdio.write_out("height=$height\nblock=${block.hash}\nroot=$digest\n")?
+        } else {
+            if !is_address(args[1]) { fail .BadId }
+            let proof = historical_proof(mut db,block,digest,args[1])?
+            std.sys.Stdio.write_out("${std.json.encode(proof)}\n")?
+        }
+        return
+    }
+    let lookup = if takes_key { args[1].clone() } else { "" }
+    if takes_key && !is_address(lookup) { fail .BadId }
+    if op == "objects" {
+        let params: Vec<bsqlite.OwnedVal> = [.text(lookup)]
+        let coins = query_coins(mut db,"SELECT id,owner,body FROM coins WHERE owner = ? ORDER BY id",params)?
+        std.sys.Stdio.write_out("${std.json.encode(coins)}\n")?
+        return
+    }
+    if op == "object" {
+        let params: Vec<bsqlite.OwnedVal> = [.text(lookup)]
+        let coins = query_coins(mut db,"SELECT id,owner,body FROM coins WHERE id = ?",params)?
+        if coins.is_empty() { fail .MissingObject }
+        std.sys.Stdio.write_out("${std.json.encode(coins[0])}\n")?
+        return
+    }
+    let coins = query_coins(mut db,"SELECT id,owner,body FROM coins ORDER BY id",Vec<bsqlite.OwnedVal>.new())?
+    if op == "proof" {
+        let .Some(proof) = object_proof(coins,lookup,head.height,head.hash) else { fail .MissingObject }
+        if !verify_proof(proof,proof.root) { fail .BadObjectDb }
+        std.sys.Stdio.write_out("${std.json.encode(proof)}\n")?
+        return
+    }
+    let digest = object_root(coins)
+    std.sys.Stdio.write_out("height=${head.height}\nblock=${head.hash}\nobjects=${coins.len()}\nroot=$digest\n")?
+}
+
+
+
+
+

@@ -1,0 +1,138 @@
+namespace blood_chain
+
+@derive(std.Json, Eq)
+struct ObjectHead {
+    schema: u64,
+    network: str,
+    height: u64,
+    hash: str,
+    transactions: u64 = 0
+}
+
+priv fn objects_path(root: str) -> str { std.path.join(root,"objects.sqlite") }
+
+priv fn text_cell(rows: bsqlite.RowSet, i: u64, j: u64) -> str fails { NodeError } {
+    let .Some(value) = rows.cell(i,j) else { fail .BadObjectDb }
+    let .Some(text) = value.as_str() else { fail .BadObjectDb }
+    text
+}
+
+priv fn query_coins(mut db: bsqlite.Database, sql: str, params: Vec<bsqlite.OwnedVal>) -> Vec<CoinObject>
+    needs { std.sys.Fs } fails { NodeError, bsqlite.Error, std.json.Bad } {
+    let rows = db.query_params(sql,params)?
+    let coins = Vec<CoinObject>.new()
+    for i in 0..rows.len() {
+        let coin = std.json.decode<CoinObject>(text_cell(rows,i,2)?)?
+        if !is_address(coin.id) || !is_address(coin.owner) || coin.version == 0 || coin.amount == 0 {
+            fail .BadObjectDb
+        }
+        if coin.id != text_cell(rows,i,0)? || coin.owner != text_cell(rows,i,1)? { fail .BadObjectDb }
+        coins.push(move coin)
+    }
+    coins
+}
+
+priv fn insert_coin(mut db: bsqlite.Database, coin: CoinObject) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let values: Vec<bsqlite.OwnedVal> = [.text(coin.id),.text(coin.owner),.text(std.json.encode(coin))]
+    let _ = db.exec_params("INSERT INTO coins(id, owner, body) VALUES(?, ?, ?)",values)?
+}
+
+priv fn spend_coins(mut db: bsqlite.Database, network: str, tx: Tx, root: str) -> str
+    needs { std.sys.Fs, BlockHash } fails { NodeError, ChainError, bsqlite.Error, std.json.Bad } {
+    let owner: Vec<bsqlite.OwnedVal> = [.text(tx.sender)]
+    let owned = query_coins(mut db,"SELECT id,owner,body FROM coins WHERE owner = ? ORDER BY id",owner)?
+    let changes = coin_plan(owned,tx)?
+    let digest = root.clone()
+    for change in changes {
+        digest = tree_update(mut db,digest,change.id,change.remainder)?
+        if change.remainder is .Some(coin) {
+            let values: Vec<bsqlite.OwnedVal> = [.text(std.json.encode(coin)),.text(change.id)]
+            let updated = db.exec_params("UPDATE coins SET body = ? WHERE id = ?",values)?
+            if updated != 1 { fail .BadObjectDb }
+        } else {
+            let id: Vec<bsqlite.OwnedVal> = [.text(change.id)]
+            let removed = db.exec_params("DELETE FROM coins WHERE id = ?",id)?
+            if removed != 1 { fail .BadObjectDb }
+        }
+    }
+    let output = received_coin(network,tx)
+    digest = tree_update(mut db,digest,output.id,Option.Some(output.clone()))?
+    insert_coin(mut db,output)?
+    digest
+}
+
+priv fn marker(mut db: bsqlite.Database) -> Option<ObjectHead>
+    needs { std.sys.Fs } fails { NodeError, bsqlite.Error, std.json.Bad } {
+    let rows = db.query("SELECT body FROM object_head WHERE singleton = 1")?
+    if rows.is_empty() { return .None }
+    let current = std.json.decode<ObjectHead>(text_cell(rows,0,0)?)?
+    if (current.schema < 1 || current.schema > 3) || !is_address(current.network) || !is_address(current.hash) {
+        fail .BadObjectDb
+    }
+    .Some(current)
+}
+
+priv fn sync_objects(root: str, head: Head, reset: bool)
+    needs { std.sys.Fs, BlockHash }
+    fails { NodeError, ChainError, bsqlite.Error, std.sys.IoError, std.Malformed, std.json.Bad } {
+    let db = bsqlite.Database.open_rw(objects_path(root))?
+    defer bsqlite.Database.close(move db)
+    let _ = db.exec("BEGIN IMMEDIATE")?
+    let _ = db.exec("CREATE TABLE IF NOT EXISTS coins(id TEXT PRIMARY KEY NOT NULL, owner TEXT NOT NULL, body TEXT NOT NULL);
+        CREATE INDEX IF NOT EXISTS coins_owner ON coins(owner,id);
+        CREATE TABLE IF NOT EXISTS object_head(singleton INTEGER PRIMARY KEY, body TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS history(owner TEXT NOT NULL, position INTEGER NOT NULL, body TEXT NOT NULL);
+        CREATE UNIQUE INDEX IF NOT EXISTS history_owner ON history(owner,position);
+        CREATE TABLE IF NOT EXISTS merkle_nodes(hash TEXT PRIMARY KEY NOT NULL, body TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS merkle_coins(hash TEXT PRIMARY KEY NOT NULL, body TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS merkle_roots(height TEXT PRIMARY KEY NOT NULL, root TEXT NOT NULL)")?
+    if reset { let _ = db.exec("DELETE FROM coins; DELETE FROM object_head; DELETE FROM history; DELETE FROM merkle_roots; DELETE FROM merkle_nodes; DELETE FROM merkle_coins")? }
+    let start: u64 = 1
+    let position: u64 = 0
+    let tree = ""
+    let previous = read_block(root,head,0)?.hash.clone()
+    if marker(mut db)? is .Some(saved) {
+        if saved.schema == 3 && saved.network == head.network && saved.height <= head.height {
+            let anchor = read_block(root,head,saved.height)?
+            if anchor.hash == saved.hash {
+                start = saved.height+1
+                previous = saved.hash.clone()
+                position = saved.transactions
+                tree = tree_root_at(mut db,saved.height)?
+            }
+        }
+        if start == 1 {
+            let _ = db.exec("DELETE FROM coins; DELETE FROM object_head; DELETE FROM history; DELETE FROM merkle_roots; DELETE FROM merkle_nodes; DELETE FROM merkle_coins")?
+        }
+    }
+    if (marker(mut db)?).is_none() {
+        let g = genesis_coin(head.network)
+        tree = tree_update(mut db,"",g.id,Option.Some(g.clone()))?
+        save_tree_root(mut db,0,tree)?
+        insert_coin(mut db,g)?
+        append_history(mut db,head.network,0,HistoryRow { height: 0, id: "", peer: "", credit: true, amount: GENESIS_BALANCE })?
+    }
+    for i in start..=head.height {
+        let block = read_block(root,head,i)?
+        if block.parent != previous { fail .WrongParent }
+        for tx in block.txs {
+            tree = spend_coins(mut db,head.network,tx,tree)?
+            position += 1
+            let id = tx_id(tx)
+            append_history(mut db,tx.sender,position,HistoryRow { height: i, id: id.clone(), peer: tx.recipient.clone(), credit: false, amount: tx.amount })?
+            append_history(mut db,tx.recipient,position,HistoryRow { height: i, id, peer: tx.sender.clone(), credit: true, amount: tx.amount })?
+        }
+        save_tree_root(mut db,i,tree)?
+        previous = block.hash.clone()
+    }
+    if position != head.transactions { fail .BadObjectDb }
+    let next = ObjectHead { schema: 3, network: head.network.clone(), height: head.height, hash: head.hash.clone(), transactions: position }
+    let update: Vec<bsqlite.OwnedVal> = [.text(std.json.encode(next))]
+    let _ = db.exec_params("INSERT OR REPLACE INTO object_head(singleton,body) VALUES(1,?)",update)?
+    let _ = db.exec("COMMIT")?
+}
+
+
+
+
+

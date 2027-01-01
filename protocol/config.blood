@@ -1,0 +1,5 @@
+namespace blood_chain
+
+priv const GENESIS_BALANCE: u64 = 100
+priv const MAX_BLOCK_PAYMENTS: u64 = 64
+priv const MAX_BLOCK_DATA_BYTES: u64 = 1024

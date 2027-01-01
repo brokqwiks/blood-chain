@@ -16,3 +16,11 @@ local/
 chain.json
 inbox/
 tx*.json
+
+objects.sqlite
+objects.sqlite-*
+head.json
+/blocks/
+/transactions/
+
+snapshot.json

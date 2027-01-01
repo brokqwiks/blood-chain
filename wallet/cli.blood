@@ -38,7 +38,7 @@ priv fn wallet_cli(args: Vec<str>, en: bool, color: bool)
     let op = args[0].clone()
     let n = args.len()
     if !(((op == "new" || op == "public") && n == 2) ||
-        (op == "send" && n == 8 && args[6] == "--network") || (op == "read" && n == 3)) {
+        (op == "send" && (n == 8 || (n == 10 && args[8] == "--inputs")) && args[6] == "--network") || (op == "read" && n == 3)) {
         fail .Usage
     }
     let file = args[1].clone()
@@ -82,7 +82,11 @@ priv fn wallet_cli(args: Vec<str>, en: bool, color: bool)
         }
         let text = std.sys.Tty.prompt_no_echo(tr(en,"Скрытый комментарий (до 512 байт): ","Private memo (up to 512 bytes): "),512)?
         defer text.zeroize()
-        let tx = transfer(seeds,to,args[7],amount,nonce,text)?
+        let tx = if n == 10 {
+            let inputs = std.json.decode<Vec<CoinInput>>(std.sys.Fs.read_text(args[9])?)?
+            if inputs.is_empty() { fail .BadPayment }
+            transfer_with_inputs(seeds,to,args[7],amount,nonce,text,inputs)?
+        } else { transfer(seeds,to,args[7],amount,nonce,text)? }
         write_new(args[5],std.json.encode(tx))?
         std.sys.Stdio.write_out(tr(en,"Транзакция подписана.\n","Transaction signed.\n"))?
         return
@@ -99,4 +103,5 @@ priv fn wallet_cli(args: Vec<str>, en: bool, color: bool)
     std.sys.Stdio.write_out(text)?
     std.sys.Stdio.write_out("\n")?
 }
+
 

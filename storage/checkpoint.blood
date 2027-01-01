@@ -1,0 +1,107 @@
+namespace blood_chain
+
+@derive(std.Json, Eq)
+struct AccountRecord { address: str, balance: u64, nonce: u64 }
+
+@derive(std.Json, Eq)
+struct StateCheckpoint {
+    format: u64, network: str, height: u64, block_hash: str, transactions: u64,
+    coin_root: str, historical_root: str, digest: str
+}
+
+@derive(std.Json)
+struct StateSnapshot { checkpoint: StateCheckpoint, accounts: Vec<AccountRecord>, coins: Vec<CoinObject> }
+
+priv fn snapshot_path(root: str) -> str { std.path.join(root,"snapshot.json") }
+
+priv fn checkpoint_digest(cp: StateCheckpoint, accounts: Vec<AccountRecord>) -> str needs { BlockHash } {
+    let buf = std.bytes.Bytes.new()
+    buf.push_str("blood-state-checkpoint/v1")
+    buf.push_u64_be(cp.format)
+    field(mut buf,cp.network)
+    buf.push_u64_be(cp.height)
+    field(mut buf,cp.block_hash)
+    buf.push_u64_be(cp.transactions)
+    field(mut buf,cp.coin_root)
+    field(mut buf,cp.historical_root)
+    buf.push_u64_be(accounts.len())
+    for item in accounts {
+        field(mut buf,item.address)
+        buf.push_u64_be(item.balance)
+        buf.push_u64_be(item.nonce)
+    }
+    std.enc.hex_32(BlockHash.sha256(buf))
+}
+
+priv fn take_snapshot(head: Head, state: Map<str,Account>, wallets: Map<str,Vec<CoinObject>>)
+    -> StateSnapshot needs { BlockHash } {
+    let records = Vec<AccountRecord>.new()
+    let addresses = state.keys_view().to_vec()
+    addresses.sort()
+    for address in addresses {
+        let row = account(state,address)
+        records.push(AccountRecord { address: address.clone(), balance: row.balance, nonce: row.nonce })
+    }
+    let coins = Vec<CoinObject>.new()
+    for owner in wallets.keys_view() {
+        let owned = wallets.lookup(owner) ?? Vec<CoinObject>.new()
+        for coin in owned { coins.push(coin.clone()) }
+    }
+    sort_coins(mut coins)
+    let cp = StateCheckpoint { format: 1, network: head.network.clone(), height: head.height,
+        block_hash: head.hash.clone(), transactions: head.transactions, coin_root: object_root(coins),
+        historical_root: radix_subtree(coins,0,0,coins.len()), digest: "" }
+    cp.digest = checkpoint_digest(cp,records)
+    StateSnapshot { checkpoint: cp, accounts: records, coins }
+}
+
+priv fn restore_snapshot(s: StateSnapshot, trusted: str, head: Head)
+    -> (Map<str,Account>,Map<str,Vec<CoinObject>>) needs { BlockHash } fails { NodeError } {
+    let cp = s.checkpoint
+    if !is_address(trusted) || cp.format != 1 || cp.network != head.network ||
+        cp.height > head.height || cp.transactions > head.transactions ||
+        !is_address(cp.block_hash) || cp.digest != trusted ||
+        checkpoint_digest(cp,s.accounts) != trusted || object_root(s.coins) != cp.coin_root {
+        fail .BadSnapshot
+    }
+    let state = Map<str,Account>.new()
+    let previous = ""
+    for row in s.accounts {
+        if !is_address(row.address) || row.address <= previous { fail .BadSnapshot }
+        state.insert(row.address.clone(),Account { balance: row.balance, nonce: row.nonce })
+        previous = row.address.clone()
+    }
+    let wallets = Map<str,Vec<CoinObject>>.new()
+    previous = ""
+    let total: u64 = 0
+    for coin in s.coins {
+        if !is_address(coin.id) || !state.contains(coin.owner) || coin.id <= previous ||
+           coin.version == 0 || coin.amount == 0 || coin.amount > GENESIS_BALANCE-total { fail .BadSnapshot }
+        total += coin.amount
+        let owned = wallets.lookup(coin.owner) ?? Vec<CoinObject>.new()
+        owned.push(coin.clone())
+        wallets.insert(coin.owner.clone(),move owned)
+        previous = coin.id.clone()
+    }
+    if total != GENESIS_BALANCE || radix_subtree(s.coins,0,0,s.coins.len()) != cp.historical_root { fail .BadSnapshot }
+    for addr in state.keys_view() {
+        let balance: u64 = 0
+        let owned = wallets.lookup(addr) ?? Vec<CoinObject>.new()
+        for coin in owned { balance += coin.amount }
+        if balance != account(state,addr).balance { fail .BadSnapshot }
+    }
+    (move state,move wallets)
+}
+
+priv fn checkpoint_cli(root: str) needs { std.sys.Fs, std.sys.Stdio, BlockHash, Signatures }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad, NodeError, ChainError } {
+    if !std.sys.Fs.exists(head_path(root))? { fail .Missing }
+    let .Some(lock) = std.sys.Fs.try_lock_path(std.path.join(root,"chain.json"))? else { fail .Busy }
+    defer std.sys.Fs.Lock.release(move lock)
+    let head = read_head(root)?
+    let (accounts,coins,_) = recover_full(root,head)?
+    let snap = take_snapshot(head,accounts,coins)
+    std.sys.Fs.write(snapshot_path(root),std.bytes.of_str(std.json.encode(snap)))?
+    std.sys.Stdio.write_out("${std.json.encode(snap.checkpoint)}\n")?
+}
+

@@ -1,0 +1,93 @@
+namespace blood_chain
+
+test "signed coin versions and ownership are enforced before state writes" {
+    provide { std.sys.Host, BlockHash.Native, Signatures.MLDSA65 } {
+        let a = std.sys.Random.bytes(96)?
+        let b = std.sys.Random.bytes(96)?
+        let alice = card_for(a)
+        let bob = card_for(b)
+        let net = alice.address.clone()
+        let input = CoinInput { id: genesis_coin(net).id.clone(), version: 1 }
+        let inputs: Vec<CoinInput> = [input.clone()]
+        let tx = transfer_with_inputs(a,bob,net,30,0,"",inputs)?
+        let chain = Vec<Block>.new()
+        chain.push(create_genesis(net))
+        let batch: Vec<Tx> = [tx.clone()]
+        let good = create_block(chain[0],"",move batch)?
+        add_block(mut chain,net,move good)?
+        let (state,wallets) = replay_state(chain,net)?
+        let rest = wallets.lookup(alice.address) ?? Vec<CoinObject>.new()
+        assert rest.len() == 1
+        assert rest[0].id == input.id && rest[0].version == 2 && rest[0].amount == 70
+        assert account(state,bob.address).balance == 30
+        let stale = transfer_with_inputs(a,bob,net,1,1,"",inputs)?
+        let bad_batch: Vec<Tx> = [move stale]
+        let bad = create_block(chain[1],"",move bad_batch)?
+        let refused = try add_block(mut chain,net,move bad)
+        assert refused is .Err(.InvalidCoinInput)
+        let foreign = transfer_with_inputs(b,alice,net,1,0,"",inputs)?
+        let foreign_batch: Vec<Tx> = [move foreign]
+        let bad_owner = create_block(chain[1],"",move foreign_batch)?
+        let reject_owner = try add_block(mut chain,net,move bad_owner)
+        assert reject_owner is .Err(.InvalidCoinInput)
+        tx.inputs[0].version = 2
+        assert !Signatures.verify(tx.pk,tx.signature,signing_bytes(tx))
+        assert chain.len() == 2
+    }
+}
+
+test "checkpoint root rejects changed nonce and reproduces across two nodes" {
+    provide { std.sys.Host, BlockHash.Native, Signatures.MLDSA65 } {
+        let tx = demo_tx()?
+        let net = tx.network.clone()
+        let chain = Vec<Block>.new()
+        chain.push(create_genesis(net))
+        let batch: Vec<Tx> = [move tx]
+        let b = create_block(chain[0],"",move batch)?
+        add_block(mut chain,net,move b)?
+        let head = Head { version: 2, network: net.clone(), height: 1, hash: chain[1].hash.clone(), transactions: 1 }
+        let (accounts,coins) = replay_state(chain,net)?
+        let snapshot = take_snapshot(head,accounts,coins)
+        let (fresh,other) = replay_state(chain,net)?
+        assert take_snapshot(head,fresh,other).checkpoint == snapshot.checkpoint
+        let (restored,_) = restore_snapshot(snapshot,snapshot.checkpoint.digest,head)?
+        assert account(restored,net).balance == 75
+        let trust = snapshot.checkpoint.digest.clone()
+        snapshot.accounts[0].nonce += 1
+        let refused = try restore_snapshot(snapshot,trust,head)
+        assert refused is .Err(.BadSnapshot)
+    }
+}
+
+test "historical tree retains proof for spent object's previous version" {
+    provide { std.sys.Host, BlockHash.Native, Signatures.MLDSA65 } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = dir.path()
+        let tx = demo_tx()?
+        let net = tx.network.clone()
+        let legacy = initial_ledger(net)?
+        let genesis = legacy.blocks[0].clone()
+        let legacy_state = replay(legacy.blocks,net)?
+        extend(mut legacy,mut legacy_state,tx)?
+        let head = migrate(root,legacy)?
+        sync_objects(root,head,false)?
+        let db = bsqlite.Database.open(objects_path(root))?
+        defer bsqlite.Database.close(move db)
+        let first = tree_root_at(mut db,0)?
+        let later = tree_root_at(mut db,1)?
+        assert first != later
+        let (state,wallets) = replay_state(legacy.blocks,net)?
+        assert take_snapshot(head,state,wallets).checkpoint.historical_root == later
+        let g = genesis_coin(net)
+        let p = historical_proof(mut db,genesis,first,g.id)?
+        assert p.coin.amount == 100 && p.coin.version == 1
+        let copy = p.clone()
+        assert verify_historical(mut p,first)
+        assert !verify_historical(mut copy,later)
+        let q = historical_proof(mut db,legacy.blocks[1],later,g.id)?
+        assert q.coin.amount == 75 && q.coin.version == 2
+        assert verify_historical(mut q,later)
+    }
+}
+

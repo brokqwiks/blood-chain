@@ -1,0 +1,77 @@
+name: Linux and macOS
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  native:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            platform: linux-x86_64
+            checksum: 6722f48ec0407017595c0539682077132385607710f1657e3766884a6483365b
+          - runner: ubuntu-24.04-arm
+            platform: linux-arm64
+            checksum: 657610f36a2c0b04148a651f2f1308f58ef304e11f2991a4b7e0ad2207db1bce
+          - runner: macos-15
+            platform: macos-arm64
+            checksum: 67037f4b13d6e8eacfd9f320dac2a02f9f6fe393263bed06d02ba281db2d9ee1
+    runs-on: ${{ matrix.runner }}
+    env:
+      BLOOD_CPU: generic
+      BLOOD_NO_VERDICT_CACHE: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Blood 0.0.28
+        shell: bash
+        env:
+          PLATFORM: ${{ matrix.platform }}
+          CHECKSUM: ${{ matrix.checksum }}
+        run: |
+          archive="blood-0.0.28-$PLATFORM.tar.gz"
+          curl --fail --silent --show-error --location \
+            "https://github.com/anomalyco/blood/releases/download/v0.0.28/$archive" --output "$archive"
+          printf '%s  %s\n' "$CHECKSUM" "$archive" | shasum -a 256 -c -
+          mkdir -p "$RUNNER_TEMP/blood"
+          tar -xzf "$archive" -C "$RUNNER_TEMP/blood"
+          exe="$(find "$RUNNER_TEMP/blood" -type f -path '*/bin/blood' -print -quit)"
+          test -x "$exe"
+          dirname "$exe" >> "$GITHUB_PATH"
+      - name: Check and test
+        run: |
+          blood pkg fetch
+          blood check
+          blood lint
+          blood test --release --offline
+      - name: Build and verify CLI
+        shell: bash
+        run: |
+          mkdir -p dist
+          blood build --release --offline -o dist/blood-chain
+          export BLOOD_CHAIN_HOME="$RUNNER_TEMP/blood-chain-smoke"
+          address="$(printf '%064d' 1)"
+          dist/blood-chain --version
+          dist/blood-chain demo
+          dist/blood-chain init "$address"
+          dist/blood-chain start --once
+          dist/blood-chain block 0
+          dist/blood-chain objects "$address"
+          dist/blood-chain merkle
+          dist/blood-chain merkle-at 0
+          dist/blood-chain checkpoint
+          (cd dist && shasum -a 256 blood-chain > SHA256SUMS.txt)
+          dist/blood-chain --lang en balance "$address" | grep -F 'Balance: 100'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: blood-chain-${{ matrix.platform }}
+          path: |
+            dist/blood-chain
+            dist/SHA256SUMS.txt
+
+

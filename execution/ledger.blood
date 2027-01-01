@@ -1,0 +1,104 @@
+namespace blood_chain
+
+priv fn prepare_block(state: Map<str, Account>, network: str, previous: Block, block: Block) -> Map<str, Account>
+    needs { BlockHash, Signatures } fails { ChainError } {
+    if previous.height == std.u64.MAX || block.height != previous.height + 1 { fail .WrongHeight }
+    if block.parent != previous.hash { fail .WrongParent }
+    if block.txs.len() > MAX_BLOCK_PAYMENTS || block.data.len() > MAX_BLOCK_DATA_BYTES { fail .BlockLimit }
+    if block.hash != calculate_hash(block) { fail .WrongHash }
+    let writes = Map<str,Account>.new()
+    for tx in block.txs {
+        if !writes.contains(tx.sender) {
+            writes.insert(tx.sender.clone(),account(state,tx.sender))
+        }
+        if !writes.contains(tx.recipient) {
+            writes.insert(tx.recipient.clone(),account(state,tx.recipient))
+        }
+        apply_tx(mut writes,network,tx)?
+    }
+    writes
+}
+
+priv fn execute(mut state: Map<str, Account>, network: str, previous: Block, block: Block)
+    needs { BlockHash, Signatures } fails { ChainError } {
+    let writes = prepare_block(state,network,previous,block)?
+    for addr in writes.keys_view() {
+        state.insert(addr.clone(),account(writes,addr))
+    }
+}
+
+priv fn initial_coins(network: str) -> Map<str,Vec<CoinObject>> needs { BlockHash } {
+    let wallets = Map<str,Vec<CoinObject>>.new()
+    let genesis: Vec<CoinObject> = [genesis_coin(network)]
+    wallets.insert(network.clone(),move genesis)
+    wallets
+}
+
+struct BlockEffects {
+    state_version: u64,
+    payments: u64,
+    coin_inputs: u64,
+    balances: Map<str,Account>,
+    objects: Map<str,Vec<CoinObject>>
+}
+
+priv fn prepare_execution(state: Map<str,Account>, coins: Map<str,Vec<CoinObject>>, network: str, previous: Block, block: Block)
+    -> BlockEffects needs { BlockHash, Signatures } fails { ChainError } {
+    let balances = prepare_block(state,network,previous,block)?
+    let changes = Map<str,Vec<CoinObject>>.new()
+    let inputs: u64 = 0
+    for tx in block.txs {
+        stage_coins(mut changes,coins,tx)?
+        inputs += tx.inputs.len()
+    }
+    BlockEffects { state_version: block.height, payments: block.txs.len(), coin_inputs: inputs,
+                   balances, objects: changes }
+}
+
+priv fn execute_objects(mut state: Map<str,Account>, mut coins: Map<str,Vec<CoinObject>>, network: str, previous: Block, block: Block)
+    needs { BlockHash, Signatures } fails { ChainError } {
+    let effects = prepare_execution(state,coins,network,previous,block)?
+    for addr in effects.balances.keys_view() {
+        state.insert(addr.clone(),account(effects.balances,addr))
+    }
+    for addr in effects.objects.keys_view() {
+        if effects.objects.lookup(addr) is .Some(owned) { coins.insert(addr.clone(),move owned) }
+    }
+}
+
+priv fn replay_state(chain: Vec<Block>, network: str) -> (Map<str,Account>,Map<str,Vec<CoinObject>>)
+    needs { BlockHash, Signatures } fails { ChainError } {
+    if !is_address(network) || chain.is_empty() || chain[0] != create_genesis(network) { fail .InvalidChain }
+    let balances = Map<str,Account>.new()
+    balances.insert(network.clone(),Account { balance: GENESIS_BALANCE })
+    let coins = initial_coins(network)
+    for i in 1..chain.len() {
+        execute_objects(mut balances,mut coins,network,chain[i-1],chain[i])?
+    }
+    (move balances,move coins)
+}
+
+pub fn replay(chain: Vec<Block>, network: str) -> Map<str,Account>
+    needs { BlockHash, Signatures } fails { ChainError } {
+    let (accounts,_) = replay_state(chain,network)?
+    accounts
+}
+
+pub fn add_block(mut chain: Vec<Block>, network: str, move candidate: Block)
+    needs { BlockHash, Signatures } fails { ChainError } {
+    let (accounts,coins) = replay_state(chain,network)?
+    execute_objects(mut accounts,mut coins,network,chain[chain.len()-1],candidate)?
+    chain.push(move candidate)
+}
+
+pub fn validate_chain(chain: Vec<Block>, network: str) -> bool needs { BlockHash, Signatures } {
+    let result = try replay(chain, network)
+    result.is_ok()
+}
+
+
+
+
+
+
+

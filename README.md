@@ -1,13 +1,13 @@
-# Blood Chain 0.5.1 · Windows x64
+# Blood Chain 0.5.2
 
-[Русский](#ru) · [English](#en)
+[Русский](#ru) · [English](#en) · [Инженерный аудит](AUDIT-RU.md) · [Реализация приоритетов и новые команды](PRIORITIES-RU.md)
 
 <a id="ru"></a>
 ## Русский
 
-**Статус — в разработке.** Blood Chain объединяет локальный блокчейн и кошелёк в одном приложении для Windows x64.
+**Статус — в разработке.** Blood Chain объединяет локальный блокчейн и кошелёк в одном приложении для Windows x64, Linux x64/ARM64 и macOS ARM64.
 
-### Установка
+### Установка в Windows
 
 Скачай только **blood-chain.exe**. Открой PowerShell в папке с загруженным файлом и выполни команду без прав администратора.
 
@@ -43,7 +43,7 @@ blood-chain --lang ru wallet --help
 $env:BLOOD_CHAIN_LANG = "ru"
 ~~~
 
-### Локальный узел · 0.5.1
+### Локальный узел · 0.5.2
 
 Выбери один способ инициализации. `blood-chain init` предложит придумать пароль и создаст новый `genesis.wallet`. Если у тебя уже есть кошелёк, вместо этого укажи его публичную карточку, например `blood-chain init alice.wallet.public.json`. Можно также передать сам адрес. Убедись, что у тебя есть ключи от этого адреса. Именно ему начисляются первые 100 монет. Повторный init не перезаписывает сеть.
 
@@ -74,7 +74,25 @@ blood-chain block 1
 
 **Без постоянного процесса.** При остановленном узле `blood-chain start --once` обработает inbox один раз. Чтобы применить файлы напрямую, выполни `blood-chain start --once tx1.json tx2.json`. Файлы должны относиться к этой сети и ещё не входить в цепочку. Явный список записывается целиком только при успехе всех проверок. В режиме inbox каждый файл проверяется отдельно. Одновременно доступен только один процесс записи.
 
-**Данные.** Каталог по умолчанию — `%LOCALAPPDATA%\BloodChain\node`. Для отдельной сети установи `$env:BLOOD_CHAIN_HOME = "D:\BloodNode"` до init и используй ту же переменную в других терминалах. Узел сохраняет `chain.json` с атомарной заменой файла. Запросы повторно проверяют цепочку и подписи с начального блока, поэтому время чтения растёт вместе с историей. Для резервной копии останови узел, сохрани `chain.json` и отдельно зашифрованные кошельки. Смена содержимого всей локальной копии не обнаруживается без независимого эталона. Команды `demo`, `verify` и `replay` не меняют хранилище.
+**Данные.** Каталог по умолчанию зависит от платформы. На Windows это `%LOCALAPPDATA%\BloodChain\node`, на Linux — `$XDG_DATA_HOME/blood-chain` или `~/.local/share/blood-chain`, на macOS — `~/Library/Application Support/BloodChain`. Переопредели каталог через `BLOOD_CHAIN_HOME`. Останови старую версию перед первым запуском новой. `start` проверяет и переносит старый `chain.json`, если он есть. После переноса блоки находятся в `blocks/`, индекс транзакций в `transactions/`, а `head.json` фиксирует последнюю подтверждённую запись. Старый файл сохраняется. Используй 0.5.2 для дальнейшей записи в этот каталог.
+
+`block` и `tx` читают нужный блок напрямую. `balance` и запуск узла воспроизводят цепочку с проверкой подписей. Для резервной копии останови узел и сохрани новый каталог целиком. Храни зашифрованные кошельки и пароль отдельно. `demo`, `verify` и `replay` работают без записи в хранилище.
+
+### Реестр монет и Merkle-доказательства
+
+Каждый действующий объект содержит `id`, адрес `owner`, `version` и `amount`. Перевод по-прежнему подписывается от счёта. Узел выбирает монеты отправителя по возрастанию ID. Полностью израсходованные монеты покидают активный реестр. У монеты с остатком сохраняется ID и повышается версия. Получатель получает новый объект. На счёте без монет список пуст.
+
+~~~powershell
+blood-chain objects <адрес>
+blood-chain object <id>
+blood-chain merkle
+blood-chain proof <id>
+blood-chain verify-proof proof.json <корень>
+~~~
+
+Для сохранения доказательства запиши JSON из `proof` в UTF-8. В PowerShell 7 можно выполнить `blood-chain proof $id | Set-Content -Encoding utf8 proof.json`. Для проверки возьми ожидаемый корень из доверенного источника. Корень привязан к показанной высоте и хешу в выводе программы. Сами блоки v0.5.2 его не подписывают и не включают в хеш.
+
+Файл `objects.sqlite` хранит активные монеты и индекс владельцев. Он синхронизируется с подтверждёнными блоками. Если индекс отстаёт, команды объектов сообщают об этом. Останови узел и запусти `blood-chain objects-rebuild`, чтобы проверить историю и пересобрать реестр. Блоки остаются источником данных. Старые кошельки и подписанные файлы совместимы.
 
 ### Что готово
 
@@ -124,11 +142,27 @@ $genesis = (blood-chain wallet public alice.wallet | ConvertFrom-Json).address
 
 Передавай получателям только публичную карточку `.wallet.public.json`. Закрытый файл `.wallet` и его резервную копию храни отдельно. Восстановление забытого пароля не предусмотрено.
 
+### Linux и macOS
+
+Используй Blood 0.0.28. Собери приложение в корне репозитория и установи его в пользовательский каталог для команд.
+
+~~~sh
+blood pkg fetch
+BLOOD_CPU=generic blood build --release --offline -o blood-chain
+mkdir -p "$HOME/.local/bin"
+install -m 755 blood-chain "$HOME/.local/bin/blood-chain"
+export PATH="$HOME/.local/bin:$PATH"
+blood-chain --version
+~~~
+
+Добавь команду export в настройки оболочки, если каталог ещё не в PATH. Двуязычный [обзор архитектуры](docs/architecture.md) описывает связь с ядром Sui и границы для будущих P2P, консенсуса и ВМ.
+
 ### Сборка и тесты
 
 Проверено на anomalyco/blood 0.0.28. В VS Code **Ctrl+Shift+B** собирает один файл. Из PowerShell в корне проекта:
 
 ~~~powershell
+blood pkg fetch
 blood check
 blood lint
 blood test --release --offline
@@ -136,16 +170,16 @@ $env:BLOOD_CPU = "generic"
 blood build --release -o blood-chain.exe
 ~~~
 
-[Точка входа](main.blood) · [Ядро](core/chain.blood) · [Транзакции](core/transactions.blood) · [Кошелёк](wallet/cli.blood) · [Криптография](crypto/) · [Тесты](tests/)
+[Точка входа](main.blood) · [Ядро](protocol/blocks.blood) · [Транзакции](protocol/transactions.blood) · [Кошелёк](wallet/cli.blood) · [Криптография](crypto/) · [Тесты](tests/)
 
 ---
 
 <a id="en"></a>
 ## English
 
-**Status — in development.** Blood Chain combines a local blockchain and wallet in one Windows x64 application.
+**Status — in development.** Blood Chain combines a local blockchain and wallet in one application for Windows x64, Linux x64/ARM64 and macOS ARM64.
 
-### Installation
+### Windows installation
 
 Download only **blood-chain.exe**. Open PowerShell in the download folder and run this command as a regular user.
 
@@ -174,7 +208,7 @@ Running without arguments also starts the demo. Two temporary wallets transfer 2
 
 Russian is the default. Set `$env:BLOOD_CHAIN_LANG = "en"` or `"ru"` for the current PowerShell session. Use `--lang en` or `--lang ru` at the beginning or end of a command to override the session setting for one run. Command names, JSON fields and addresses stay the same.
 
-### Local node · 0.5.1
+### Local node · 0.5.2
 
 Choose one initialization method. `blood-chain init` prompts for a password and creates a new `genesis.wallet`. To use an existing wallet, run `blood-chain init alice.wallet.public.json` instead. An address is also accepted. Make sure you control its keys. This address receives the initial 100 coins. Repeating init never replaces an existing network.
 
@@ -205,7 +239,25 @@ blood-chain block 1
 
 **One-shot mode.** With the node stopped, `blood-chain start --once` scans the inbox once. To import files directly, use `blood-chain start --once tx1.json tx2.json`. These must be new transactions for the initialized network. An explicit list is committed only if every file passes. Inbox files are accepted independently. Only one writer can run at a time.
 
-**Storage.** The default folder is `%LOCALAPPDATA%\BloodChain\node`. To use another network, set `$env:BLOOD_CHAIN_HOME = "D:\BloodNode"` before init and use the same setting in other terminals. The node atomically replaces `chain.json`. Each query verifies the history and signatures from genesis, so read time increases with chain length. Stop the node before backing up `chain.json` and keep encrypted wallet backups separately. Replacing the entire local history cannot be detected without an independent reference. `demo`, `verify` and `replay` leave stored blocks unchanged.
+**Storage.** Defaults are `%LOCALAPPDATA%\BloodChain\node` on Windows, `$XDG_DATA_HOME/blood-chain` or `~/.local/share/blood-chain` on Linux, and `~/Library/Application Support/BloodChain` on macOS. Set `BLOOD_CHAIN_HOME` to choose another folder. Stop the old version before upgrading. The first `start` validates and migrates an existing `chain.json`. Blocks are stored in `blocks/`, transaction lookups in `transactions/`, and `head.json` records the committed tip. The old file is preserved. Use 0.5.2 for subsequent writes to that data directory.
+
+`block` and `tx` read the selected block directly. `balance` and startup replay history and verify signatures. Stop the node and copy the whole new directory to back it up. Keep encrypted wallets and passwords separately. `demo`, `verify` and `replay` do not write to the node store.
+
+### Coin registry and Merkle proofs
+
+Each live coin has an `id`, an `owner` address, a `version` and an `amount`. Existing signed payments continue to debit an account. The registry spends the sender's coins in ascending ID order. Fully spent coins leave the live set. Partial spends preserve the coin ID and increment its version. The recipient gets a new coin. An empty account has no live coins.
+
+~~~sh
+blood-chain objects <address>
+blood-chain object <id>
+blood-chain merkle
+blood-chain proof <id>
+blood-chain verify-proof proof.json <root>
+~~~
+
+Save the output of `proof` as UTF-8 JSON. Use a trusted expected root for verification. The CLI reports a root for the displayed height and block hash. Blocks in v0.5.2 do not commit to this root.
+
+`objects.sqlite` stores live coins and an owner index. It catches up with the committed block history. Object commands report a stale index. With the node stopped, run `blood-chain objects-rebuild` to validate the history and reconstruct the registry. Blocks remain the source of truth. Existing wallets and signed payment files are compatible.
 
 ### What works today
 
@@ -256,11 +308,27 @@ $genesis = (blood-chain wallet public alice.wallet | ConvertFrom-Json).address
 
 Share only the `.wallet.public.json` card. Store the private `.wallet` file and its backup separately. There is no password recovery.
 
+### Linux and macOS
+
+Use Blood 0.0.28. Build from the repository root and install the binary in your user command directory.
+
+~~~sh
+blood pkg fetch
+BLOOD_CPU=generic blood build --release --offline -o blood-chain
+mkdir -p "$HOME/.local/bin"
+install -m 755 blood-chain "$HOME/.local/bin/blood-chain"
+export PATH="$HOME/.local/bin:$PATH"
+blood-chain --version
+~~~
+
+Add the export to your shell configuration if the directory is missing from PATH. The bilingual [architecture notes](docs/architecture.md) explain the Sui comparison and future boundaries for P2P, consensus and a VM.
+
 ### Build and test
 
 Tested with anomalyco/blood 0.0.28. Press **Ctrl+Shift+B** in VS Code to build the single executable, or run these commands from the project root.
 
 ~~~powershell
+blood pkg fetch
 blood check
 blood lint
 blood test --release --offline
@@ -268,4 +336,9 @@ $env:BLOOD_CPU = "generic"
 blood build --release -o blood-chain.exe
 ~~~
 
-[Entry point](main.blood) · [Core](core/chain.blood) · [Transactions](core/transactions.blood) · [Wallet](wallet/cli.blood) · [Cryptography](crypto/) · [Tests](tests/)
+[Entry point](main.blood) · [Core](protocol/blocks.blood) · [Transactions](protocol/transactions.blood) · [Wallet](wallet/cli.blood) · [Cryptography](crypto/) · [Tests](tests/)
+
+
+
+
+

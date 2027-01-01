@@ -70,10 +70,15 @@ priv fn tx_context(tx: Tx) -> str {
     "blood-tx/v2|${tx.network}|${tx.sender}|${tx.recipient}|${tx.amount}|${tx.nonce}"
 }
 
-priv fn transfer(seeds: [u8], to: Card, network: str, amount: u64, nonce: u64, text: [u8]) -> Tx
+priv fn transfer_with_inputs(seeds: [u8], to: Card, network: str, amount: u64, nonce: u64, text: [u8], inputs: Vec<CoinInput>) -> Tx
     needs { BlockHash, std.sys.Random } fails { WalletError, std.os.Errno } {
     if !check_card(to) { fail .BadCard }
     if !is_address(network) || amount == 0 || nonce == std.u64.MAX { fail .BadPayment }
+    if inputs.len() > 64 { fail .BadPayment }
+    let used = Set<str>.new()
+    for input in inputs {
+        if !is_address(input.id) || input.version == 0 || !used.insert(input.id.clone()) { fail .BadPayment }
+    }
     if text.len() > 512 { fail .InvalidMemo }
     let keys = dsa_keys(seeds[..32])
     let pk = std.enc.hex_str(keys.pk)
@@ -81,7 +86,7 @@ priv fn transfer(seeds: [u8], to: Card, network: str, amount: u64, nonce: u64, t
     let sender = address(pk,ek)
     if sender == to.address { fail .BadPayment }
     let tx = Tx { network: network.clone(), sender, recipient: to.address.clone(), amount, nonce,
-                  pk, ek, memo: "", signature: "" }
+                  pk, ek, memo: "", signature: "", inputs: inputs.clone() }
     let target = std.enc.hex_decode_vec(to.ek) ?? Vec<u8>.new()
     let coins = std.sys.Random.bytes(32)?
     defer coins.zeroize()
@@ -101,6 +106,11 @@ priv fn transfer(seeds: [u8], to: Card, network: str, amount: u64, nonce: u64, t
     tx
 }
 
+priv fn transfer(seeds: [u8], to: Card, network: str, amount: u64, nonce: u64, text: [u8]) -> Tx
+    needs { BlockHash, std.sys.Random } fails { WalletError, std.os.Errno } {
+    transfer_with_inputs(seeds,to,network,amount,nonce,text,Vec<CoinInput>.new())?
+}
+
 priv fn read_memo(seeds: [u8], tx: Tx) -> Vec<u8>
     needs { BlockHash, Signatures } fails { WalletError } {
     if tx.recipient != card_for(seeds).address { fail .WrongRecipient }
@@ -118,3 +128,4 @@ priv fn read_memo(seeds: [u8], tx: Tx) -> Vec<u8>
     if result.is_err() { fail .InvalidMemo }
     buf.into_vec()
 }
+

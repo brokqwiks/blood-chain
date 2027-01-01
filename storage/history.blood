@@ -1,0 +1,55 @@
+namespace blood_chain
+
+@derive(std.Json)
+struct HistoryRow {
+    height: u64,
+    id: str,
+    peer: str,
+    credit: bool,
+    amount: u64
+}
+
+priv fn append_history(mut db: bsqlite.Database, address: str, position: u64, row: HistoryRow)
+    needs { std.sys.Fs } fails { NodeError, bsqlite.Error } {
+    if position > 9223372036854775807u64 { fail .BadObjectDb }
+    let params: Vec<bsqlite.OwnedVal> = [.text(address),.Int(position.to_i64()),.text(std.json.encode(row))]
+    let _ = db.exec_params("INSERT INTO history(owner,position,body) VALUES(?,?,?)",params)?
+}
+
+priv fn indexed_history(args: Vec<str>, en: bool) -> bool
+    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio }
+    fails { WalletError, NodeError, bsqlite.Error, std.sys.IoError, std.Malformed, std.json.Bad } {
+    if args.len() < 2 || args.len() > 4 || !is_address(args[1]) { fail WalletError.Usage }
+    let root = node_home()?
+    if !std.sys.Fs.exists(head_path(root))? || !std.sys.Fs.exists(objects_path(root))? {
+        if args.len() == 2 { return false }
+        fail .ObjectsBehind
+    }
+    let head = read_head(root)?
+    let db = bsqlite.Database.open(objects_path(root))?
+    defer bsqlite.Database.close(move db)
+    let .Some(saved) = marker(mut db)? else { fail .ObjectsBehind }
+    if saved.schema < 2 || saved.height != head.height || saved.hash != head.hash || saved.network != head.network {
+        if args.len() == 2 { return false }
+        fail .ObjectsBehind
+    }
+    let offset: u64 = if args.len() > 2 { std.num.parse_u64(args[2]) ?? std.u64.MAX } else { 0 }
+    let limit: u64 = if args.len() > 3 { std.num.parse_u64(args[3]) ?? 0 } else { 100 }
+    if offset > 9223372036854775807u64 || limit == 0 || limit > 1000 { fail WalletError.Usage }
+    let params: Vec<bsqlite.OwnedVal> = [.text(args[1]),.Int(limit.to_i64()),.Int(offset.to_i64())]
+    let rows = db.query_params("SELECT body FROM history WHERE owner = ? ORDER BY position LIMIT ? OFFSET ?",params)?
+    if rows.is_empty() {
+        std.sys.Stdio.write_out(tr(en,"  Операций нет.\n","  No activity.\n"))?
+    }
+    for i in 0..rows.len() {
+        let row = std.json.decode<HistoryRow>(text_cell(rows,i,0)?)?
+        if row.height == 0 {
+            std.sys.Stdio.write_out("  #0   +${row.amount}   Genesis\n")?
+        } else {
+            let sign = if row.credit { "+" } else { "-" }
+            std.sys.Stdio.write_out("  #${row.height}   ${sign}${row.amount}   ${row.peer}\n    tx ${row.id}\n")?
+        }
+    }
+    true
+}
+

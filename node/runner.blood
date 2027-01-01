@@ -4,7 +4,7 @@ priv fn pending_files(dir: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys
     let names = Vec<str>.new()
     for entry in std.sys.Fs.list(dir)? {
         if entry.kind == .File && entry.name.ends_with(".json") && !entry.name.ends_with(".public.json") {
-            names.push("${dir}\\${entry.name}")
+            names.push(std.path.join(dir,entry.name))
         }
     }
     names.sort()
@@ -22,22 +22,23 @@ priv fn extend(mut db: LedgerFile, mut state: Map<str, Account>, move payment: T
 }
 
 priv fn start_node(home: str, file: str, args: Vec<str>, en: bool)
-    needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, BlockHash, Signatures }
+    needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, BlockHash, Signatures }
     fails { std.sys.IoError, std.Malformed, std.json.Bad, NodeError, WalletError, ChainError } {
     let once = args.len() > 1 && args[1] == "--once"
     if args.len() > 1 && !once { fail .Usage }
-    if !std.sys.Fs.exists(file)? { fail .Missing }
+    if !std.sys.Fs.exists(file)? && !std.sys.Fs.exists(head_path(home))? { fail .Missing }
     let .Some(lock) = std.sys.Fs.try_lock_path(file)? else { fail .Busy }
     defer std.sys.Fs.Lock.release(move lock)
-    let db = load_ledger(file)?
-    let state = replay(db.blocks,db.network)?
-    let dir = "${home}\\inbox"
-    std.sys.Fs.make_dir_all(dir)?
-    let seen = Set<str>.new()
-    for block in db.blocks {
-        for tx in block.txs { let _ = seen.insert(tx_id(tx)) }
+    let head = if std.sys.Fs.exists(head_path(home))? {
+        read_head(home)?
+    } else {
+        migrate(home,load_ledger(file)?)?
     }
-    std.sys.Stdio.write_out(tr(en,"Узел запущен. Высота: ${db.blocks.len()-1}\n","Node started. Height: ${db.blocks.len()-1}\n"))?
+    let (state,coins,tip) = recover_from(home,head,std.sys.Env.var("BLOOD_CHAIN_TRUSTED_CHECKPOINT") ?? "")?
+    let synced = refresh_objects(home,head,en)
+    let dir = std.path.join(home,"inbox")
+    std.sys.Fs.make_dir_all(dir)?
+    std.sys.Stdio.write_out(tr(en,"Узел запущен. Высота: ${head.height}\n","Node started. Height: ${head.height}\n"))?
     let explicit = args.len() > 2
     if !once {
         std.sys.Stdio.write_out(tr(en,"Входящие: $dir\nОстановка: Ctrl+C\n","Inbox: $dir\nStop: Ctrl+C\n"))?
@@ -45,7 +46,8 @@ priv fn start_node(home: str, file: str, args: Vec<str>, en: bool)
     let scanned = Map<str,std.sys.Stat>.new()
     loop {
         let files = if explicit { args.slice(2,args.len()) } else { pending_files(dir)? }
-        let start = db.blocks.len()
+        let committed = head.height
+        let accepted = Vec<str>.new()
         let rejected = false
         for path in files {
             let .Ok(info) = try std.sys.Fs.stat(path) else {
@@ -76,35 +78,51 @@ priv fn start_node(home: str, file: str, args: Vec<str>, en: bool)
                 continue
             }
             let id = tx_id(tx)
-            if seen.contains(id) {
+            let found = indexed_tx(home,head,id)?
+            if found.is_some() {
                 if explicit { fail .WrongNonce }
                 continue
             }
-            if explicit {
-                extend(mut db,mut state,move tx)?
-            } else {
-                let r = try extend(mut db,mut state,move tx)
-                if r is .Err(reason) {
-                    std.sys.Stdio.eprintln(tr(en,"Отклонено: $path ($reason)","Rejected: $path ($reason)"))
-                    rejected = true
-                    continue
-                }
+            let batch: Vec<Tx> = [move tx]
+            let block = create_block(tip,"",move batch)?
+            let result = try execute_objects(mut state,mut coins,head.network,tip,block)
+            if result is .Err(reason) {
+                if explicit { fail reason }
+                std.sys.Stdio.eprintln(tr(en,"Отклонено: $path ($reason)","Rejected: $path ($reason)"))
+                rejected = true
+                continue
             }
-            let _ = seen.insert(move id)
+            store_block(home,block)?
+            head.height = block.height
+            head.hash = block.hash.clone()
+            head.transactions += 1
+            tip = move block
+            accepted.push(id)
         }
-        if db.blocks.len() > start {
-            persist(file,db)?
-            for i in start..db.blocks.len() {
-                let id = tx_id(db.blocks[i].txs[0])
-                std.sys.Stdio.write_out(tr(en,"Блок #$i   tx $id\n","Block #$i   tx $id\n"))?
+        if head.height > committed {
+            commit_head(home,head)?
+            synced = refresh_objects(home,head,en)
+            let height = committed
+            for id in accepted {
+                height += 1
+                std.sys.Stdio.write_out(tr(en,"Блок #$height   tx $id\n","Block #$height   tx $id\n"))?
             }
+        }
+        if !synced && !once && head.height == committed {
+            std.sys.Clock.sleep(std.time.seconds(4))
+            synced = refresh_objects(home,head,en)
         }
         if once {
             if rejected { fail .Rejected }
-            std.sys.Stdio.write_out(tr(en,"Добавлено блоков: ${db.blocks.len()-start}\n","Blocks added: ${db.blocks.len()-start}\n"))?
+            std.sys.Stdio.write_out(tr(en,"Добавлено блоков: ${accepted.len()}\n","Blocks added: ${accepted.len()}\n"))?
             return
         }
         std.sys.Clock.sleep(std.time.seconds(1))
     }
 }
+
+
+
+
+
 

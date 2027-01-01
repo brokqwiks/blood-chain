@@ -11,7 +11,7 @@ priv fn red(text: str, color: bool) -> str {
 priv fn banner(en: bool, color: bool) -> str {
     let name = red("BLOOD CHAIN",color)
     let status = tr(en,"В разработке","In development")
-    "\n  $name   v0.5.1   /   $status\n"
+    "\n  $name   v0.5.2   /   $status\n"
 }
 
 priv fn heading(title: str, color: bool) -> str {
@@ -27,8 +27,12 @@ priv fn help_text(en: bool, wallet_only: bool, color: bool) -> str {
         text.push(tr(en,"КОМАНДА\n","COMMAND\n"))
         text.push(heading(tr(en,"Локальный узел","Local node"),color))
         text.push(tr(en,
-            "    init [ADDRESS|CARD]       Создать сеть и начальный блок\n    start                     Следить за папкой inbox до Ctrl+C\n    start --once [TX...]      Принять файлы или обработать inbox один раз\n    status                    Состояние узла, высота и сеть\n    balance ADDRESS           Баланс и следующий nonce\n    history ADDRESS           История по адресу\n    block HEIGHT              Показать блок по высоте\n    tx HASH                   Найти подписанный перевод\n",
-            "    init [ADDRESS|CARD]       Initialize the network and genesis\n    start                     Watch inbox until Ctrl+C\n    start --once [TX...]      Process files or scan inbox once\n    status                    Node state, height and network\n    balance ADDRESS           Balance and next nonce\n    history ADDRESS           Activity by address\n    block HEIGHT              Show a block by height\n    tx HASH                   Look up a signed payment\n"))
+            "    init [ADDRESS|CARD]       Создать сеть и начальный блок\n    start                     Следить за папкой inbox до Ctrl+C\n    start --once [TX...]      Принять файлы или обработать inbox один раз\n    status                    Состояние узла, высота и сеть\n    balance ADDRESS           Баланс и следующий nonce\n    history ADDRESS [OFFSET [LIMIT]]  История по адресу\n    block HEIGHT              Показать блок по высоте\n    tx HASH                   Найти подписанный перевод\n",
+            "    init [ADDRESS|CARD]       Initialize the network and genesis\n    start                     Watch inbox until Ctrl+C\n    start --once [TX...]      Process files or scan inbox once\n    status                    Node state, height and network\n    balance ADDRESS           Balance and next nonce\n    history ADDRESS [OFFSET [LIMIT]]  Activity by address\n    block HEIGHT              Show a block by height\n    tx HASH                   Look up a signed payment\n"))
+        text.push(heading(tr(en,"Объекты","Objects"),color))
+        text.push(tr(en,
+            "    objects ADDRESS           Показать монеты в собственности адреса\n    object ID                 Открыть активный объект\n    merkle                    Корень дерева объектов\n    proof ID                  Доказательство включения\n    verify-proof FILE ROOT    Проверить доказательство по известному корню\n    merkle-at HEIGHT          Исторический корень\n    proof-at ID HEIGHT        Доказательство на высоте\n    verify-proof-at FILE ROOT Проверить историческое доказательство\n    export-blocks FIRST N FILE Экспорт пакета из 1–32 блоков\n    import-blocks FILE        Проверить и применить пакет\n    checkpoint                Записать снимок и корень состояния\n    objects-rebuild           Восстановить индекс из блоков\n",
+            "    objects ADDRESS           List coins owned by an address\n    object ID                 Show a live object\n    merkle                    Root of the object tree\n    proof ID                  Inclusion proof\n    verify-proof FILE ROOT    Verify a proof against a known root\n    merkle-at HEIGHT          Historical root\n    proof-at ID HEIGHT        Proof at a given block height\n    verify-proof-at FILE ROOT Verify a historical proof\n    export-blocks FIRST N FILE Export a batch of 1–32 blocks\n    import-blocks FILE        Validate and apply a block batch\n    checkpoint                Save a state snapshot and commitment\n    objects-rebuild           Rebuild the index from blocks\n"))
         text.push(heading(tr(en,"Цепочка","Chain"),color))
         text.push(tr(en,
             "    demo                      Выполнить перевод между временными кошельками\n    replay GENESIS [TX...]    Восстановить балансы по файлам переводов\n    verify GENESIS [TX...]    Проверить историю переводов\n",
@@ -41,7 +45,7 @@ priv fn help_text(en: bool, wallet_only: bool, color: bool) -> str {
     text.push(tr(en,"      Создать кошелёк и FILE.public.json. Пароль от 14 символов.\n","      Create a wallet and FILE.public.json. Minimum password length: 14.\n"))
     text.push("    wallet public FILE\n")
     text.push(tr(en,"      Показать публичные ключи и адрес в JSON.\n","      Print the public keys and address as JSON.\n"))
-    text.push("    wallet send FILE CARD AMOUNT NONCE OUT --network GENESIS\n")
+    text.push("    wallet send FILE CARD AMOUNT NONCE OUT --network GENESIS [--inputs FILE]\n")
     text.push(tr(en,"      Подписать перевод для получателя из CARD и записать в OUT.\n","      Sign a payment to the recipient in CARD and save it to OUT.\n"))
     text.push("    wallet read FILE TX\n")
     text.push(tr(en,"      Проверить подпись и расшифровать комментарий.\n","      Verify the signature and decrypt the memo.\n"))
@@ -53,8 +57,16 @@ priv fn help_text(en: bool, wallet_only: bool, color: bool) -> str {
     }
     text.push(heading(tr(en,"Быстрый старт","Quick start"),color))
     text.push(tr(en,
-        "    blood-chain wallet new alice.wallet\n    blood-chain --lang en --help\n\n  GENESIS получает 100 монет. Первый NONCE равен 0.\n  Узел хранит блоки в chain.json. Демо и replay работают в памяти.\n",
-        "    blood-chain wallet new alice.wallet\n    blood-chain --lang ru --help\n\n  GENESIS receives 100 coins. The first NONCE is 0.\n  The node saves chain.json. Demo and replay use memory only.\n"))
+        "    blood-chain wallet new alice.wallet\n    blood-chain --lang en --help\n\n  GENESIS получает 100 монет. Первый NONCE равен 0.\n  Узел хранит блоки в blocks/ и вершину в head.json. Демо и replay работают в памяти.\n",
+        "    blood-chain wallet new alice.wallet\n    blood-chain --lang ru --help\n\n  GENESIS receives 100 coins. The first NONCE is 0.\n  The node stores blocks/ and a committed head.json. Demo and replay use memory only.\n"))
     text
 }
+
+
+
+
+
+
+
+
 

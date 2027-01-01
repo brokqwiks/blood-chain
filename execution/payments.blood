@@ -1,29 +1,17 @@
 namespace blood_chain
 
-@derive(std.Json, Eq)
-pub struct Tx {
-    network: str, sender: str, recipient: str,
-    amount: u64, nonce: u64,
-    pk: str, ek: str, memo: str, signature: str
-}
-
 @derive(Copy, Eq)
-pub struct Account { balance: u64 = 0, nonce: u64 = 0 }
-
-pub fn account(state: Map<str, Account>, addr: str) -> Account {
-    state.lookup(addr) ?? Account {}
+struct PaymentEffect {
+    debit: Account,
+    credit: Account
 }
 
-pub fn is_address(s: str) -> bool {
-    s.len() == 64 && std.enc.is_lower_hex(s)
-}
-
-pub fn signing_bytes(tx: Tx) -> str {
-    "blood-tx/v2|${tx.network}|${tx.sender}|${tx.recipient}|${tx.amount}|${tx.nonce}|${tx.memo}"
-}
-
-pub fn apply_tx(mut state: Map<str, Account>, network: str, tx: Tx)
+priv fn payment_effect(network: str, tx: Tx, source: Account, destination: Account) -> PaymentEffect
     needs { BlockHash, Signatures } fails { ChainError } {
+    if tx.inputs.len() > 64 { fail .InvalidCoinInput }
+    for input in tx.inputs {
+        if !is_address(input.id) || input.version == 0 { fail .InvalidCoinInput }
+    }
     if tx.network != network { fail .WrongNetwork }
     if !is_address(tx.sender) || !is_address(tx.recipient) || tx.sender == tx.recipient {
         fail .InvalidAddress
@@ -38,8 +26,8 @@ pub fn apply_tx(mut state: Map<str, Account>, network: str, tx: Tx)
     }
     let identity = "blood-address/v2|${tx.pk}|${tx.ek}"
     if std.enc.hex_32(BlockHash.sha256(identity)) != tx.sender { fail .InvalidAddress }
-    let sender = account(state, tx.sender)
-    let recipient = account(state, tx.recipient)
+    let sender = source
+    let recipient = destination
     if tx.amount == 0 || tx.amount > sender.balance { fail .InvalidAmount }
     if tx.nonce != sender.nonce { fail .WrongNonce }
     if sender.nonce == std.u64.MAX || recipient.balance > std.u64.MAX - tx.amount { fail .Overflow }
@@ -47,7 +35,17 @@ pub fn apply_tx(mut state: Map<str, Account>, network: str, tx: Tx)
     sender.balance -= tx.amount
     sender.nonce += 1
     recipient.balance += tx.amount
-    state.insert(tx.sender.clone(), sender)
-    state.insert(tx.recipient.clone(), recipient)
+    PaymentEffect { debit: sender, credit: recipient }
 }
+
+
+pub fn apply_tx(mut state: Map<str, Account>, network: str, tx: Tx)
+    needs { BlockHash, Signatures } fails { ChainError } {
+    let effect = payment_effect(network,tx,account(state,tx.sender),account(state,tx.recipient))?
+    state.insert(tx.sender.clone(),effect.debit)
+    state.insert(tx.recipient.clone(),effect.credit)
+}
+
+
+
 

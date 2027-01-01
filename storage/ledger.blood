@@ -8,24 +8,25 @@ struct LedgerFile {
 }
 
 @derive(Copy, Show, Eq)
-enum NodeError { Missing, Initialized, Busy, BadFormat, MissingBlock, MissingTx, BadHeight, BadId, NoHome, Rejected }
+enum NodeError { Missing, Initialized, Busy, BadFormat, MissingBlock, MissingTx, BadHeight, BadId, NoHome, Rejected, BadObjectDb, ObjectsBehind, MissingObject, InvalidObjectProof, BadSnapshot, BadExchange }
 
 priv fn node_home() -> str needs { std.sys.Env } fails { NodeError } {
     let custom = std.sys.Env.var("BLOOD_CHAIN_HOME") ?? ""
     if !custom.is_empty() { return custom }
-    let base = std.sys.Env.var("LOCALAPPDATA") ?? ""
-    if base.is_empty() { fail .NoHome }
-    "${base}\\BloodChain\\node"
-}
-
-priv fn tx_id(tx: Tx) -> str needs { BlockHash } {
-    let buf = std.bytes.Bytes.new()
-    buf.push_str("blood-tx-id/v1")
-    field(mut buf,signing_bytes(tx))
-    field(mut buf,tx.pk)
-    field(mut buf,tx.ek)
-    field(mut buf,tx.signature)
-    std.enc.hex_32(BlockHash.sha256(buf))
+    if std.os.target_os() == 2u8 {
+        let local = std.sys.Env.var("LOCALAPPDATA") ?? ""
+        if local.is_empty() { fail .NoHome }
+        return std.path.join(std.path.join(local,"BloodChain"),"node")
+    }
+    let user_dir = std.sys.Env.var("HOME") ?? ""
+    if std.os.target_os() == 1u8 {
+        if user_dir.is_empty() { fail .NoHome }
+        return std.path.join(std.path.join(user_dir,"Library/Application Support"),"BloodChain")
+    }
+    let xdg = std.sys.Env.var("XDG_DATA_HOME") ?? ""
+    if xdg.starts_with("/") { return std.path.join(xdg,"blood-chain") }
+    if user_dir.is_empty() { fail .NoHome }
+    std.path.join(user_dir,".local/share/blood-chain")
 }
 
 priv fn initial_ledger(network: str) -> LedgerFile needs { BlockHash } fails { ChainError } {
@@ -33,10 +34,6 @@ priv fn initial_ledger(network: str) -> LedgerFile needs { BlockHash } fails { C
     let blocks = Vec<Block>.new()
     blocks.push(create_genesis(network))
     LedgerFile { version: 1, network: network.clone(), blocks }
-}
-
-priv fn persist(file: str, db: LedgerFile) needs { std.sys.Fs } fails { std.sys.IoError } {
-    std.sys.Fs.write(file,std.bytes.of_str(std.json.encode(db)))?
 }
 
 priv fn load_ledger(file: str) -> LedgerFile needs { std.sys.Fs }
@@ -54,9 +51,9 @@ priv fn initialize(home: str, file: str, args: Vec<str>, en: bool)
     std.sys.Fs.make_dir_all(home)?
     let .Some(lock) = std.sys.Fs.try_lock_path(file)? else { fail .Busy }
     defer std.sys.Fs.Lock.release(move lock)
-    if std.sys.Fs.exists(file)? { fail .Initialized }
+    if std.sys.Fs.exists(file)? || std.sys.Fs.exists(head_path(home))? { fail .Initialized }
     let network = if args.len() == 1 {
-        let wallet = "${home}\\genesis.wallet"
+        let wallet = std.path.join(home,"genesis.wallet")
         std.sys.Stdio.write_out(tr(en,"Новый кошелёк: $wallet\n","New wallet: $wallet\n"))?
         let cmd: Vec<str> = ["new",wallet.clone()]
         wallet_cli(cmd,en,false)?
@@ -70,8 +67,9 @@ priv fn initialize(home: str, file: str, args: Vec<str>, en: bool)
         card.address.clone()
     }
     let db = initial_ledger(network)?
-    std.sys.Fs.make_dir_all("${home}\\inbox")?
-    persist(file,db)?
+    std.sys.Fs.make_dir_all(std.path.join(home,"inbox"))?
+    let head = migrate(home,db)?
+    let _ = refresh_objects(home,head,en)
     std.sys.Stdio.write_out(tr(en,
         "Сеть создана. Начальный баланс: 100\nАдрес: $network\nКаталог: $home\nЗапуск: blood-chain start\n",
         "Network initialized. Initial balance: 100\nAddress: $network\nDirectory: $home\nRun blood-chain start\n"))?
@@ -82,3 +80,11 @@ priv fn writer_active(file: str) -> bool needs { std.sys.Fs } fails { std.sys.Io
     std.sys.Fs.Lock.release(move lock)
     false
 }
+
+
+
+
+
+
+
+

@@ -1,0 +1,39 @@
+namespace blood_chain
+
+@derive(std.Json, Eq)
+pub struct Tx {
+    network: str, sender: str, recipient: str,
+    amount: u64, nonce: u64,
+    pk: str, ek: str, memo: str, signature: str,
+    @std.Json(omit_empty) inputs: Vec<CoinInput> = []
+}
+
+@derive(Copy, Eq)
+pub struct Account { balance: u64 = 0, nonce: u64 = 0 }
+
+pub fn account(state: Map<str, Account>, addr: str) -> Account {
+    state.lookup(addr) ?? Account {}
+}
+
+pub fn is_address(s: str) -> bool {
+    s.len() == 64 && std.enc.is_lower_hex(s)
+}
+
+pub fn signing_bytes(tx: Tx) -> str {
+    let payload = "blood-tx/v2|${tx.network}|${tx.sender}|${tx.recipient}|${tx.amount}|${tx.nonce}|${tx.memo}"
+    if tx.inputs.is_empty() { return payload }
+    let signed = "blood-object-payment/v1|$payload|${tx.inputs.len()}"
+    for input in tx.inputs { signed.push("|${input.id}|${input.version}") }
+    signed
+}
+
+priv fn tx_id(tx: Tx) -> str needs { BlockHash } {
+    let buf = std.bytes.Bytes.new()
+    buf.push_str("blood-tx-id/v1")
+    field(mut buf,signing_bytes(tx))
+    field(mut buf,tx.pk)
+    field(mut buf,tx.ek)
+    field(mut buf,tx.signature)
+    std.enc.hex_32(BlockHash.sha256(buf))
+}
+

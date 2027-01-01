@@ -1,6 +1,6 @@
 # Blood Chain 0.5.2
 
-[Русский](#ru) · [English](#en) · [Реализация приоритетов и новые команды](PRIORITIES-RU.md)
+[Русский](#ru) · [English](#en)
 
 <a id="ru"></a>
 ## Русский
@@ -155,7 +155,7 @@ export PATH="$HOME/.local/bin:$PATH"
 blood-chain --version
 ~~~
 
-Добавь команду export в настройки оболочки, если каталог ещё не в PATH. Двуязычный [обзор архитектуры](docs/architecture.md) описывает связь с ядром Sui и границы для будущих P2P, консенсуса и ВМ.
+Добавь команду export в настройки оболочки, если каталог ещё не в PATH.
 
 ### Сборка и тесты
 
@@ -321,7 +321,7 @@ export PATH="$HOME/.local/bin:$PATH"
 blood-chain --version
 ~~~
 
-Add the export to your shell configuration if the directory is missing from PATH. The bilingual [architecture notes](docs/architecture.md) explain the Sui comparison and future boundaries for P2P, consensus and a VM.
+Add the export to your shell configuration if the directory is missing from PATH.
 
 ### Build and test
 
@@ -337,6 +337,7 @@ blood build --release -o blood-chain.exe
 ~~~
 
 [Entry point](main.blood) · [Core](protocol/blocks.blood) · [Transactions](protocol/transactions.blood) · [Wallet](wallet/cli.blood) · [Cryptography](crypto/) · [Tests](tests/)
+
 
 
 

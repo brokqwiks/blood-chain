@@ -40,7 +40,7 @@ jobs:
           printf '%s  %s\n' "$CHECKSUM" "$archive" | shasum -a 256 -c -
           mkdir -p "$RUNNER_TEMP/blood"
           tar -xzf "$archive" -C "$RUNNER_TEMP/blood"
-          exe="$(find "$RUNNER_TEMP/blood" -type f -path '*/bin/blood' -print -quit)"
+          exe="$RUNNER_TEMP/blood/blood"
           test -x "$exe"
           dirname "$exe" >> "$GITHUB_PATH"
       - name: Check and test
@@ -73,5 +73,6 @@ jobs:
           path: |
             dist/blood-chain
             dist/SHA256SUMS.txt
+
 
 

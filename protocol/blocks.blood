@@ -6,14 +6,16 @@ pub struct Block {
     parent: str,
     data: str,
     txs: Vec<Tx>,
-    hash: str
+    hash: str,
+    @std.Json(omit_empty) state_root: str = "",
+    @std.Json(omit_empty) objects_root: str = ""
 }
 
 @derive(Copy, Eq, Show)
 pub enum ChainError {
     HeightOverflow, InvalidChain, WrongHeight, WrongParent, WrongHash,
     WrongNetwork, InvalidAddress, MalformedTx, InvalidAmount, WrongNonce,
-    Overflow, InvalidSignature, BlockLimit, InvalidCoinInput
+    Overflow, InvalidSignature, BlockLimit, InvalidCoinInput, WrongStateRoot
 }
 
 priv fn field(mut buf: std.bytes.Bytes, s: str) {
@@ -23,10 +25,14 @@ priv fn field(mut buf: std.bytes.Bytes, s: str) {
 
 pub fn calculate_hash(block: Block) -> str needs { BlockHash } {
     let buf = std.bytes.Bytes.new()
-    buf.push_str("blood-l1/v2")
+    buf.push_str(if block.state_root.is_empty() && block.objects_root.is_empty() { "blood-l1/v2" } else { "blood-l1/v3" })
     buf.push_u64_be(block.height)
     field(mut buf, block.parent)
     field(mut buf, block.data)
+    if !block.state_root.is_empty() || !block.objects_root.is_empty() {
+        field(mut buf,block.state_root)
+        field(mut buf,block.objects_root)
+    }
     buf.push_u64_be(block.txs.len())
     for tx in block.txs {
         field(mut buf, signing_bytes(tx))
@@ -60,5 +66,8 @@ pub fn create_block(previous: Block, move data: str, move txs: Vec<Tx>) -> Block
     next.hash = calculate_hash(next)
     next
 }
+
+
+
 
 

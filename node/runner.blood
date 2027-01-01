@@ -35,6 +35,10 @@ priv fn start_node(home: str, file: str, args: Vec<str>, en: bool)
         migrate(home,load_ledger(file)?)?
     }
     let (state,coins,tip) = recover_from(home,head,std.sys.Env.var("BLOOD_CHAIN_TRUSTED_CHECKPOINT") ?? "")?
+    if once && args.len() >= 3 && args[2] == "--batch" {
+        if args.len() < 5 { fail .Usage }
+        return import_payments(home,mut head,mut state,mut coins,mut tip,args,en)?
+    }
     let synced = refresh_objects(home,head,en)
     let dir = std.path.join(home,"inbox")
     std.sys.Fs.make_dir_all(dir)?
@@ -84,9 +88,9 @@ priv fn start_node(home: str, file: str, args: Vec<str>, en: bool)
                 continue
             }
             let batch: Vec<Tx> = [move tx]
-            let block = create_block(tip,"",move batch)?
-            let result = try execute_objects(mut state,mut coins,head.network,tip,block)
-            if result is .Err(reason) {
+            let result = try produce_block(mut state,mut coins,head.network,tip,move batch)
+            let .Ok(block) = result else {
+                let reason = match result { .Err(e) => e, .Ok(_) => ChainError.InvalidChain }
                 if explicit { fail reason }
                 std.sys.Stdio.eprintln(tr(en,"Отклонено: $path ($reason)","Rejected: $path ($reason)"))
                 rejected = true
@@ -96,7 +100,7 @@ priv fn start_node(home: str, file: str, args: Vec<str>, en: bool)
             head.height = block.height
             head.hash = block.hash.clone()
             head.transactions += 1
-            tip = move block
+            tip = block.clone()
             accepted.push(id)
         }
         if head.height > committed {
@@ -120,6 +124,9 @@ priv fn start_node(home: str, file: str, args: Vec<str>, en: bool)
         std.sys.Clock.sleep(std.time.seconds(1))
     }
 }
+
+
+
 
 
 

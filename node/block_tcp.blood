@@ -1,0 +1,105 @@
+namespace blood_chain
+
+priv fn require_port(text: str) -> u16 fails { WalletError } {
+    let n = std.num.parse_u64(text) ?? 0
+    if n < 1024 || n > 65535 { fail .Usage }
+    n.to_u16()
+}
+
+priv fn sleep_for_wire(deadline: u64) needs { std.sys.Clock } fails { NodeError } {
+    if std.sys.Clock.now() >= deadline { fail .ExchangeTimeout }
+    std.sys.Clock.sleep(std.time.millis(5))
+}
+
+priv fn read_frame(fd: std.os.Fd) -> Vec<u8>
+    needs { std.sys.Net, std.sys.Clock } fails { std.sys.IoError, NodeError } {
+    let deadline = std.sys.Clock.now()+10000000000
+    let bytes = std.bytes.Bytes.new()
+    let target: u64 = 8
+    loop {
+        if bytes.len() == target {
+            if target != 8 { break }
+            let n = std.bytes.load_u64_be(bytes,0)
+            if n < 4 || n > MAX_EXCHANGE_BYTES { fail .BadExchange }
+            target += n
+        }
+        if std.sys.Clock.now() >= deadline { fail .ExchangeTimeout }
+        let result = try std.sys.Net.recv_upto(fd,mut bytes,target-bytes.len())
+        match result {
+            .Ok(n) => { if n == 0 { fail .BadExchange } },
+            .Err(e) => {
+                if e.kind != .WouldBlock { fail e }
+                sleep_for_wire(deadline)?
+            }
+        }
+    }
+    bytes.view_of()[8..].to_vec()
+}
+
+priv fn write_frame(fd: std.os.Fd, raw: [u8])
+    needs { std.sys.Net, std.sys.Clock } fails { std.sys.IoError, NodeError } {
+    let deadline = std.sys.Clock.now()+10000000000
+    let frame = std.bytes.Bytes.new()
+    frame.push_u64_be(raw.len())
+    frame.push_bytes(raw)
+    let offset: u64 = 0
+    loop {
+        if offset == frame.len() { return }
+        if std.sys.Clock.now() >= deadline { fail .ExchangeTimeout }
+        let result = try std.sys.Net.send_from(fd,frame,offset)
+        match result {
+            .Ok(n) => {
+                if n == 0 { fail .BadExchange }
+                offset += n
+            },
+            .Err(e) => {
+                if e.kind != .WouldBlock { fail e }
+                sleep_for_wire(deadline)?
+            }
+        }
+    }
+}
+
+priv fn accept_wire(listener: std.os.Fd) -> std.os.Fd
+    needs { std.sys.Net, std.sys.Clock } fails { std.sys.IoError, NodeError } {
+    let deadline = std.sys.Clock.now()+30000000000
+    loop {
+        let result = try std.sys.Net.accept_nonblocking(listener)
+        match move result {
+            .Ok(fd) => { return move fd },
+            .Err(e) => {
+                if e.kind != .WouldBlock { fail e }
+                sleep_for_wire(deadline)?
+            }
+        }
+    }
+}
+
+priv fn peer_cli(args: Vec<str>, en: bool)
+    needs { std.sys.Net, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio, BlockHash, Signatures }
+    fails { WalletError, ChainError, NodeError, std.sys.IoError, std.Malformed, std.json.Bad } {
+    let root = node_home()?
+    if !std.sys.Fs.exists(head_path(root))? { fail .Missing }
+    if args[0] == "serve-blocks" {
+        if args.len() != 4 { fail WalletError.Usage }
+        let port = require_port(args[1])?
+        let start = std.num.parse_u64(args[2]) ?? 0
+        let count = std.num.parse_u64(args[3]) ?? 0
+        let payload = wire_pack(export_range(root,start,count)?)?
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(port),std.sys.ListenOptions { backlog: 1 })?
+        defer std.sys.Net.close_quiet(move listener)
+        std.sys.Net.set_nonblocking(listener,true)?
+        std.sys.Stdio.write_out("127.0.0.1:$port\n")?
+        let client = accept_wire(listener)?
+        defer std.sys.Net.close_quiet(move client)
+        write_frame(client,payload)?
+        return
+    }
+    if args.len() != 2 { fail WalletError.Usage }
+    let port = require_port(args[1])?
+    let fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(port),Option.Some(std.os.Timespec { sec: 5, nsec: 0 }))?
+    defer std.sys.Net.close_quiet(move fd)
+    std.sys.Net.set_nonblocking(fd,true)?
+    let payload = read_frame(fd)?
+    apply_received(root,wire_unpack(payload)?,en)?
+}

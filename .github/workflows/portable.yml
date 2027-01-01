@@ -58,12 +58,15 @@ jobs:
           address="$(printf '%064d' 1)"
           dist/blood-chain --version
           dist/blood-chain demo
+          dist/blood-chain bench 64 16
           dist/blood-chain init "$address"
           dist/blood-chain start --once
           dist/blood-chain block 0
           dist/blood-chain objects "$address"
           dist/blood-chain merkle
           dist/blood-chain merkle-at 0
+          dist/blood-chain mode full 4
+          dist/blood-chain mode archive
           dist/blood-chain checkpoint
           (cd dist && shasum -a 256 blood-chain > SHA256SUMS.txt)
           dist/blood-chain --lang en balance "$address" | grep -F 'Balance: 100'
@@ -73,6 +76,7 @@ jobs:
           path: |
             dist/blood-chain
             dist/SHA256SUMS.txt
+
 
 
 

@@ -1,0 +1,83 @@
+namespace blood_chain
+
+test "state commitment is enforced even when block hash is recalculated" {
+    provide { std.sys.Host, BlockHash.Native, Signatures.MLDSA65 } {
+        let payment = demo_tx()?
+        let network = payment.network.clone()
+        let chain = Vec<Block>.new()
+        chain.push(create_genesis(network))
+        let (state,coins) = replay_state(chain,network)?
+        let batch: Vec<Tx> = [move payment]
+        let block = produce_block(mut state,mut coins,network,chain[0],move batch)?
+        assert is_address(block.state_root) && is_address(block.objects_root)
+        let forged = block.clone()
+        forged.state_root = TEST_NET
+        forged.hash = calculate_hash(forged)
+        let failed = try add_block(mut chain,network,move forged)
+        assert failed is .Err(.WrongStateRoot)
+        assert chain.len() == 1
+        add_block(mut chain,network,block.clone())?
+        let old_format = create_block(block,"",Vec<Tx>.new())?
+        let downgrade = try add_block(mut chain,network,move old_format)
+        assert downgrade is .Err(.WrongStateRoot)
+        assert chain.len() == 2
+    }
+}
+
+test "binary packet preserves signed transactions and rejects partial packets" {
+    provide { std.sys.Host, BlockHash.Native, Signatures.MLDSA65 } {
+        let payment = demo_tx()?
+        let network = payment.network.clone()
+        let legacy = initial_ledger(network)?
+        let (state,coins) = replay_state(legacy.blocks,network)?
+        let payments: Vec<Tx> = [move payment]
+        let block = produce_block(mut state,mut coins,network,legacy.blocks[0],move payments)?
+        let blocks: Vec<Block> = [block.clone()]
+        let packet = BlockBatch { format: 1, network: network.clone(), genesis: legacy.blocks[0].hash.clone(), blocks }
+        let bytes = wire_pack(packet)?
+        let restored = wire_unpack(bytes)?
+        assert restored.network == network
+        assert restored.genesis == packet.genesis
+        assert restored.blocks[0] == block
+        assert bytes.len() < std.json.encode(packet).len()
+        let truncated = try wire_unpack(bytes[..bytes.len()-1])
+        assert truncated is .Err(.BadExchange)
+        bytes.push(0u8)
+        let extra = try wire_unpack(bytes)
+        assert extra is .Err(.BadExchange)
+    }
+}
+
+test "pruning preserves current proof and archive rebuild restores the past" {
+    provide { std.sys.Host, BlockHash.Native, Signatures.MLDSA65 } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = dir.path()
+        let tx = demo_tx()?
+        let network = tx.network.clone()
+        let legacy = initial_ledger(network)?
+        let (state,coins) = replay_state(legacy.blocks,network)?
+        let payments: Vec<Tx> = [move tx]
+        let block = produce_block(mut state,mut coins,network,legacy.blocks[0],move payments)?
+        legacy.blocks.push(block.clone())
+        let head = migrate(root,legacy)?
+        sync_objects_mode(root,head,false,1)?
+        {
+            let db = bsqlite.Database.open(objects_path(root))?
+            defer bsqlite.Database.close(move db)
+            let old: Option<str> = try tree_root_at(mut db,0)
+            assert old.is_none()
+            let current = tree_root_at(mut db,1)?
+            assert current == block.objects_root
+            let result = historical_proof(mut db,block,current,genesis_coin(network).id)?
+            assert verify_historical(mut result,current)
+        }
+        sync_objects_mode(root,head,true,0)?
+        let db = bsqlite.Database.open(objects_path(root))?
+        defer bsqlite.Database.close(move db)
+        let past = tree_root_at(mut db,0)?
+        let prior = historical_proof(mut db,legacy.blocks[0],past,genesis_coin(network).id)?
+        assert prior.coin.version == 1 && prior.coin.amount == 100
+    }
+}
+

@@ -70,6 +70,7 @@ priv fn objects_cli(args: Vec<str>, en: bool)
         let height = std.num.parse_u64(args[idx]) ?? std.u64.MAX
         let block = read_block(root,head,height)?
         let digest = tree_root_at(mut db,height)?
+        if !block.objects_root.is_empty() && block.objects_root != digest { fail .BadObjectDb }
         if op == "merkle-at" {
             std.sys.Stdio.write_out("height=$height\nblock=${block.hash}\nroot=$digest\n")?
         } else {
@@ -104,6 +105,7 @@ priv fn objects_cli(args: Vec<str>, en: bool)
     let digest = object_root(coins)
     std.sys.Stdio.write_out("height=${head.height}\nblock=${head.hash}\nobjects=${coins.len()}\nroot=$digest\n")?
 }
+
 
 
 

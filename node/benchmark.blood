@@ -1,0 +1,49 @@
+namespace blood_chain
+
+priv fn benchmark_cli(args: Vec<str>) needs { std.sys.Random, std.sys.Clock, std.sys.Stdio, BlockHash, Signatures }
+    fails { WalletError, ChainError, std.os.Errno, std.sys.IoError } {
+    if args.len() < 2 || args.len() > 3 { fail .Usage }
+    let count = std.num.parse_u64(args[1]) ?? 0
+    let size: u64 = if args.len() == 3 { std.num.parse_u64(args[2]) ?? 0 } else { 64 }
+    if count == 0 || count > 1000000 || size == 0 || size > MAX_BLOCK_PAYMENTS { fail .Usage }
+    let a = std.sys.Random.bytes(96)?
+    defer a.zeroize()
+    let b = std.sys.Random.bytes(96)?
+    defer b.zeroize()
+    let alice = card_for(a)
+    let bob = card_for(b)
+    let network = alice.address.clone()
+    let accounts = Map<str,Account>.new()
+    accounts.insert(network.clone(),Account { balance: GENESIS_BALANCE })
+    let wallets = initial_coins(network)
+    let tip = create_genesis(network)
+    let input_id = genesis_coin(network).id.clone()
+    let first: u64 = 0
+    let wallet_time: u64 = 0
+    let core_time: u64 = 0
+    loop {
+        if first == count { break }
+        let end = first + std.num.min(size,count-first)
+        let payments = Vec<Tx>.new()
+        let start = std.sys.Clock.now()
+        for i in first..end {
+            let inputs: Vec<CoinInput> = [CoinInput { id: input_id.clone(), version: 1 }]
+            let tx = if i%2 == 0 {
+                transfer_with_inputs(a,bob,network,GENESIS_BALANCE,i/2,"",inputs)?
+            } else {
+                transfer_with_inputs(b,alice,network,GENESIS_BALANCE,i/2,"",inputs)?
+            }
+            input_id = received_coin(network,tx).id.clone()
+            payments.push(move tx)
+        }
+        let prepared = std.sys.Clock.now()
+        tip = produce_block(mut accounts,mut wallets,network,tip,move payments)?
+        wallet_time += prepared-start
+        core_time += std.sys.Clock.now()-prepared
+        first = end
+    }
+    let receiver = if count%2 == 0 { alice.address.clone() } else { bob.address.clone() }
+    if account(accounts,receiver).balance != GENESIS_BALANCE { fail .InvalidChain }
+    let combined = (wallet_time+core_time)/1000000
+    std.sys.Stdio.write_out("payments=$count\nblocks=${tip.height}\nbatch=$size\nsign_ms=${wallet_time/1000000}\nexecute_ms=${core_time/1000000}\ntotal_ms=$combined\nstate_root=${tip.state_root}\n")?
+}

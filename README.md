@@ -90,9 +90,45 @@ blood-chain proof <id>
 blood-chain verify-proof proof.json <корень>
 ~~~
 
-Для сохранения доказательства запиши JSON из `proof` в UTF-8. В PowerShell 7 можно выполнить `blood-chain proof $id | Set-Content -Encoding utf8 proof.json`. Для проверки возьми ожидаемый корень из доверенного источника. Корень привязан к показанной высоте и хешу в выводе программы. Сами блоки v0.5.2 его не подписывают и не включают в хеш.
+Для сохранения доказательства запиши JSON из `proof` в UTF-8. В PowerShell 7 можно выполнить `blood-chain proof $id | Set-Content -Encoding utf8 proof.json`. Для проверки возьми ожидаемый корень из доверенного источника. Корень привязан к показанной высоте и хешу в выводе программы. Корень из merkle-at для новых блоков входит в хеш блока. Устаревший корень из merkle сохраняется для совместимости.
 
 Файл `objects.sqlite` хранит активные монеты и индекс владельцев. Он синхронизируется с подтверждёнными блоками. Если индекс отстаёт, команды объектов сообщают об этом. Останови узел и запусти `blood-chain objects-rebuild`, чтобы проверить историю и пересобрать реестр. Блоки остаются источником данных. Старые кошельки и подписанные файлы совместимы.
+
+### Корни блоков, пакетный импорт и режимы хранения
+
+Узел записывает новые блоки с корнем состояния и отдельным корнем объектов. Оба входят в хеш блока. Проверка повторно вычисляет корни по результату исполнения и отклоняет расхождение. Старые блоки и Genesis читаются в прежнем формате. После первого блока с корнями продолжение в старом формате отклоняется. Для обратного перехода нужна резервная копия, сделанная до обновления.
+
+~~~powershell
+blood-chain start --once --batch 32 tx1.json tx2.json
+blood-chain block 1
+blood-chain merkle-at 1
+blood-chain mode
+blood-chain mode full 256
+blood-chain mode archive
+~~~
+
+Пакетный импорт группирует до 64 переводов на блок. Явный список публикуется целиком после проверки всех входов. Запусти его при остановленном писателе. Архивный режим по умолчанию хранит все исторические корни. В обычном режиме `mode full KEEP` остаются последние KEEP высот доказательств, с текущей высотой включительно. Удаляются корни вне этого окна и больше не достижимые узлы дерева. Файлы блоков сохраняются. Возврат в архивный режим восстанавливает доказательства воспроизведением блоков. Режим хранится в `retention.json`. Освобождённые страницы SQLite могут использоваться повторно, физический размер файла сразу уменьшаться не обязан.
+
+### Бинарный обмен и локальный транспорт
+
+~~~powershell
+blood-chain export-blocks 1 4 batch.bcb
+blood-chain import-blocks batch.bcb
+blood-chain serve-blocks 17771 1 4
+blood-chain pull-blocks 17771
+~~~
+
+Экспорт в файл с расширением `.json` сохраняет старый формат. Остальные имена дают бинарный пакет BCB1 с полями фиксированной формы и байтовым представлением данных ключей и подписей. Импорт распознаёт оба формата. Пакет ограничен 32 блоками и 8 МиБ. Для TCP есть экспериментальные команды для пары процессов на одном компьютере. Сервер слушает только `127.0.0.1`, отправляет один пакет и завершает работу. Для получателя укажи отдельный `BLOOD_CHAIN_HOME` и инициализируй тот же Genesis. Импорт проверяет подписи, выполнение, родителя и корни. Обнаружение узлов, публичный P2P и консенсус не реализованы.
+
+### Нагрузка на ядро
+
+~~~powershell
+blood-chain bench 10000 64
+blood-chain bench 100000 64
+blood-chain bench 1000000 64
+~~~
+
+Команда создаёт временные ключи и измеряет отдельно подписание и исполнение реальных переводов в памяти. Она не читает пользовательские кошельки и не записывает в рабочий узел. Это замер ядра без SQLite, файловой записи и сети. Полученные скорости нельзя считать сетевым TPS.
 
 ### Что готово
 
@@ -255,9 +291,45 @@ blood-chain proof <id>
 blood-chain verify-proof proof.json <root>
 ~~~
 
-Save the output of `proof` as UTF-8 JSON. Use a trusted expected root for verification. The CLI reports a root for the displayed height and block hash. Blocks in v0.5.2 do not commit to this root.
+Save the output of `proof` as UTF-8 JSON. Use a trusted expected root for verification. The CLI reports a root for the displayed height and block hash. New blocks commit to the root reported by merkle-at. The older merkle command retains its previous format.
 
 `objects.sqlite` stores live coins and an owner index. It catches up with the committed block history. Object commands report a stale index. With the node stopped, run `blood-chain objects-rebuild` to validate the history and reconstruct the registry. Blocks remain the source of truth. Existing wallets and signed payment files are compatible.
+
+### Block roots, batched import and retention modes
+
+New blocks commit to both the state root and the object root. The node re-executes payments and checks the roots before accepting a block. Genesis and older blocks retain their earlier format. After the first committed-root block, legacy blocks cannot extend it. Keep a pre-upgrade backup if rollback is required.
+
+~~~sh
+blood-chain start --once --batch 32 tx1.json tx2.json
+blood-chain block 1
+blood-chain merkle-at 1
+blood-chain mode
+blood-chain mode full 256
+blood-chain mode archive
+~~~
+
+Batched import accepts at most 64 payments per block and publishes the explicit list only after validation. Run it with the writer stopped. The default archive mode keeps historical roots. Full mode retains the most recent KEEP proof heights, including the tip. It drops expired roots and unreachable tree nodes. Block files remain available. Returning to archive mode rebuilds proofs from the block log. The setting is stored in `retention.json`. SQLite can reuse freed pages without immediately reducing file size.
+
+### Binary exchange and local transport
+
+~~~sh
+blood-chain export-blocks 1 4 batch.bcb
+blood-chain import-blocks batch.bcb
+blood-chain serve-blocks 17771 1 4
+blood-chain pull-blocks 17771
+~~~
+
+An export ending in `.json` uses the old format. Other filenames use BCB1, with packed keys and signatures. Import detects either format. Batches are limited to 32 blocks and 8 MiB. The experimental TCP server listens only on `127.0.0.1` and sends one batch before exiting. Use a separate `BLOOD_CHAIN_HOME` for the receiving process and initialize it with the same genesis. Import checks signatures, execution, parent links and roots. Peer discovery, public P2P and consensus remain future work.
+
+### Execution benchmark
+
+~~~sh
+blood-chain bench 10000 64
+blood-chain bench 100000 64
+blood-chain bench 1000000 64
+~~~
+
+The benchmark signs and executes real transfers with temporary keys in memory and reports both timings. It does not use wallets or node data. It excludes SQLite, filesystem writes and network transport.
 
 ### What works today
 
@@ -337,6 +409,7 @@ blood build --release -o blood-chain.exe
 ~~~
 
 [Entry point](main.blood) · [Core](protocol/blocks.blood) · [Transactions](protocol/transactions.blood) · [Wallet](wallet/cli.blood) · [Cryptography](crypto/) · [Tests](tests/)
+
 
 
 

@@ -75,6 +75,12 @@ priv fn marker(mut db: bsqlite.Database) -> Option<ObjectHead>
 priv fn sync_objects(root: str, head: Head, reset: bool)
     needs { std.sys.Fs, BlockHash }
     fails { NodeError, ChainError, bsqlite.Error, std.sys.IoError, std.Malformed, std.json.Bad } {
+    sync_objects_mode(root,head,reset,retention_keep(root)?)?
+}
+
+priv fn sync_objects_mode(root: str, head: Head, reset: bool, keep: u64)
+    needs { std.sys.Fs, BlockHash }
+    fails { NodeError, ChainError, bsqlite.Error, std.sys.IoError, std.Malformed, std.json.Bad } {
     let db = bsqlite.Database.open_rw(objects_path(root))?
     defer bsqlite.Database.close(move db)
     let _ = db.exec("BEGIN IMMEDIATE")?
@@ -122,6 +128,7 @@ priv fn sync_objects(root: str, head: Head, reset: bool)
             append_history(mut db,tx.sender,position,HistoryRow { height: i, id: id.clone(), peer: tx.recipient.clone(), credit: false, amount: tx.amount })?
             append_history(mut db,tx.recipient,position,HistoryRow { height: i, id, peer: tx.sender.clone(), credit: true, amount: tx.amount })?
         }
+        if !block.objects_root.is_empty() && block.objects_root != tree { fail .WrongStateRoot }
         save_tree_root(mut db,i,tree)?
         previous = block.hash.clone()
     }
@@ -129,8 +136,11 @@ priv fn sync_objects(root: str, head: Head, reset: bool)
     let next = ObjectHead { schema: 3, network: head.network.clone(), height: head.height, hash: head.hash.clone(), transactions: position }
     let update: Vec<bsqlite.OwnedVal> = [.text(std.json.encode(next))]
     let _ = db.exec_params("INSERT OR REPLACE INTO object_head(singleton,body) VALUES(1,?)",update)?
+    sweep_tree(mut db,head.height,keep)?
     let _ = db.exec("COMMIT")?
 }
+
+
 
 
 

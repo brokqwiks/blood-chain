@@ -74,7 +74,8 @@ priv fn recover_from(root: str, head: Head, trusted: str) -> (Map<str,Account>, 
         let snap = std.json.decode<StateSnapshot>(std.sys.Fs.read_text(snapshot_path(root))?)?
         let (state,coins) = restore_snapshot(snap,trusted,head)?
         tip = read_block(root,head,snap.checkpoint.height)?
-        if tip.hash != snap.checkpoint.block_hash { fail .BadSnapshot }
+        if tip.hash != snap.checkpoint.block_hash ||
+           (!tip.objects_root.is_empty() && tip.objects_root != snap.checkpoint.historical_root) { fail .BadSnapshot }
         count = snap.checkpoint.transactions
         return apply_tail(root,head,move state,move coins,move tip,count)?
     }
@@ -138,6 +139,7 @@ priv fn indexed_tx(root: str, head: Head, id: str) -> Option<Block> needs { std.
     }
     .None
 }
+
 
 
 

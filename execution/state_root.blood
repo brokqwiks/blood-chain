@@ -1,0 +1,40 @@
+namespace blood_chain
+
+priv fn state_commitment(accounts: Map<str,Account>, coins: Map<str,Vec<CoinObject>>, effects: BlockEffects)
+    -> (str,str) needs { BlockHash } {
+    let ids = accounts.keys_view().to_vec()
+    for addr in effects.balances.keys_view() {
+        if !accounts.contains(addr) { ids.push(addr.clone()) }
+    }
+    ids.sort()
+    let object_values = Vec<CoinObject>.new()
+    let encoded = std.bytes.Bytes.new()
+    encoded.push_str("blood-block-state/v1")
+    encoded.push_u64_be(ids.len())
+    for addr in ids {
+        let row = effects.balances.lookup(addr) ?? account(accounts,addr)
+        field(mut encoded,addr)
+        encoded.push_u64_be(row.balance)
+        encoded.push_u64_be(row.nonce)
+        let owned = effects.objects.lookup(addr) ?? (coins.lookup(addr) ?? Vec<CoinObject>.new())
+        for coin in owned { object_values.push(coin.clone()) }
+    }
+    sort_coins(mut object_values)
+    let object_hash = radix_subtree(object_values,0,0,object_values.len())
+    field(mut encoded,object_hash)
+    (std.enc.hex_32(BlockHash.sha256(encoded)),move object_hash)
+}
+
+priv fn produce_block(mut state: Map<str,Account>, mut coins: Map<str,Vec<CoinObject>>,
+    network: str, previous: Block, move txs: Vec<Tx>) -> Block
+    needs { BlockHash, Signatures } fails { ChainError } {
+    let block = create_block(previous,"",move txs)?
+    let effects = prepare_execution(state,coins,network,previous,block)?
+    let (state_hash,object_hash) = state_commitment(state,coins,effects)
+    block.state_root = move state_hash
+    block.objects_root = move object_hash
+    block.hash = calculate_hash(block)
+    apply_effects(mut state,mut coins,effects)
+    block
+}
+

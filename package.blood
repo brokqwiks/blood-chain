@@ -2,13 +2,14 @@ Package {
     name: "blood_chain"
     version: "0.5.2"
     entry: "blood_chain.main"
-    caps: [.Clock, .Random, .Tty, .Fs, .Env, .Stdio]
+    caps: [.Net, .Clock, .Random, .Tty, .Fs, .Env, .Stdio]
     ffi: Ffi {
         symbols: ["GetModuleFileNameW", "RegGetValueW", "RegSetKeyValueW", "SendMessageTimeoutW", "GetStdHandle", "GetConsoleMode", "SetConsoleMode"]
         windows: Link { libs: ["advapi32", "user32"] }
     }
     deps: [Dep { name: "bsqlite", source: .Blood, caps: [.Clock, .Fs, .Random, .Stdio] }]
 }
+
 
 
 

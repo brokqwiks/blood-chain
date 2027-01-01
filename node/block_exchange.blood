@@ -20,13 +20,8 @@ priv fn exchange_cli(args: Vec<str>, en: bool)
         if args.len() != 4 { fail WalletError.Usage }
         let start = std.num.parse_u64(args[1]) ?? 0
         let count = std.num.parse_u64(args[2]) ?? 0
-        let head = read_head(root)?
-        if start == 0 || count == 0 || count > MAX_EXCHANGE_BLOCKS ||
-           start > head.height || count-1 > head.height-start { fail .BadExchange }
-        let blocks = Vec<Block>.new()
-        for i in start..(start+count) { blocks.push(read_block(root,head,i)?) }
-        let genesis = read_block(root,head,0)?.hash.clone()
-        let content = std.json.encode(BlockBatch { format: 1, network: head.network.clone(), genesis, blocks })
+        let batch = export_range(root,start,count)?
+        let content = if args[3].ends_with(".json") { std.bytes.of_str(std.json.encode(batch)) } else { wire_pack(batch)? }
         if content.len() > MAX_EXCHANGE_BYTES { fail .BadExchange }
         write_new(args[3],content)?
         std.sys.Stdio.write_out(tr(en,"Экспортировано блоков: $count\n","Exported blocks: $count\n"))?
@@ -35,9 +30,30 @@ priv fn exchange_cli(args: Vec<str>, en: bool)
     if args.len() != 2 { fail WalletError.Usage }
     let file = std.sys.Fs.stat(args[1])?
     if file.kind != .File || file.len > MAX_EXCHANGE_BYTES { fail .BadExchange }
-    let raw = std.sys.Fs.read_text(args[1])?
+    let raw = std.sys.Fs.read(args[1])?
     if raw.len() > MAX_EXCHANGE_BYTES { fail .BadExchange }
-    let batch = std.json.decode<BlockBatch>(raw)?
+    let batch = if raw.len() >= 4 && std.crypto.ct_eq(raw[..4],BLOCK_WIRE_MAGIC) {
+        wire_unpack(raw)?
+    } else {
+        std.json.decode<BlockBatch>(std.text.from_utf8_slice(raw)?)?
+    }
+    apply_received(root,batch,en)?
+}
+
+priv fn export_range(root: str, start: u64, count: u64) -> BlockBatch needs { std.sys.Fs, BlockHash }
+    fails { ChainError, NodeError, std.sys.IoError, std.Malformed, std.json.Bad } {
+    let head = read_head(root)?
+    if start == 0 || count == 0 || count > MAX_EXCHANGE_BLOCKS ||
+       start > head.height || count-1 > head.height-start { fail .BadExchange }
+    let blocks = Vec<Block>.new()
+    for i in start..(start+count) { blocks.push(read_block(root,head,i)?) }
+    let genesis = read_block(root,head,0)?.hash.clone()
+    BlockBatch { format: 1, network: head.network.clone(), genesis, blocks }
+}
+
+priv fn apply_received(root: str, batch: BlockBatch, en: bool)
+    needs { std.sys.Fs, std.sys.Stdio, BlockHash, Signatures }
+    fails { ChainError, NodeError, std.sys.IoError, std.Malformed, std.json.Bad } {
     if batch.format != 1 || batch.blocks.is_empty() || batch.blocks.len() > MAX_EXCHANGE_BLOCKS {
         fail .BadExchange
     }
@@ -59,4 +75,6 @@ priv fn exchange_cli(args: Vec<str>, en: bool)
     let count = batch.blocks.len()
     std.sys.Stdio.write_out(tr(en,"Импортировано блоков: $count\n","Imported blocks: $count\n"))?
 }
+
+
 

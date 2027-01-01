@@ -75,6 +75,7 @@ priv fn tree_root_at(mut db: bsqlite.Database, height: u64) -> str
     needs { std.sys.Fs } fails { NodeError, bsqlite.Error } {
     let params: Vec<bsqlite.OwnedVal> = [.text("$height")]
     let rows = db.query_params("SELECT root FROM merkle_roots WHERE height = ?",params)?
+    if rows.is_empty() { fail .HistoryPruned }
     text_cell(rows,0,0)?
 }
 
@@ -132,3 +133,4 @@ priv fn radix_subtree(coins: Vec<CoinObject>, depth: u64, first: u64, end: u64) 
     }
     radix_hash(children)
 }
+

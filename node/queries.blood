@@ -12,6 +12,9 @@ priv fn describe_block(block: Block, network: str, en: bool) -> str needs { Bloc
     let text = tr(en,
         "  Блок #$h\n  Хеш: ${block.hash}\n  Родитель: ${block.parent}\n  Переводов: ${block.txs.len()}\n",
         "  Block #$h\n  Hash: ${block.hash}\n  Parent: ${block.parent}\n  Payments: ${block.txs.len()}\n")
+    if !block.state_root.is_empty() {
+        text.push("  State root: ${block.state_root}\n  Objects root: ${block.objects_root}\n")
+    }
     if h == 0 { text.push("  Genesis: $network (+100)\n") }
     for tx in block.txs { text.push(describe_tx(tx,h,en)) }
     text
@@ -148,3 +151,4 @@ priv fn activity(tx: Tx, height: u64, key: str) -> str needs { BlockHash } {
     let peer = if key == tx.sender { tx.recipient.clone() } else { tx.sender.clone() }
     "  #$height   ${sign}${tx.amount}   $peer\n    tx ${tx_id(tx)}\n"
 }
+

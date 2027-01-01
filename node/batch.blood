@@ -1,0 +1,37 @@
+namespace blood_chain
+
+priv fn read_payment_file(path: str) -> Tx needs { std.sys.Fs }
+    fails { std.sys.IoError, std.json.Bad, std.Malformed, NodeError } {
+    let info = std.sys.Fs.stat(path)?
+    if info.kind != .File || info.len > 1048576 { fail .Rejected }
+    let raw = std.sys.Fs.read_text(path)?
+    if raw.len() > 1048576 { fail .Rejected }
+    std.json.decode<Tx>(raw)?
+}
+
+priv fn import_payments(root: str, mut head: Head, mut accounts: Map<str,Account>,
+    mut coins: Map<str,Vec<CoinObject>>, mut tip: Block, args: Vec<str>, en: bool)
+    needs { std.sys.Fs, std.sys.Stdio, BlockHash, Signatures }
+    fails { WalletError, std.sys.IoError, std.json.Bad, std.Malformed, NodeError, ChainError } {
+    let size = std.num.parse_u64(args[3]) ?? 0
+    if size == 0 || size > MAX_BLOCK_PAYMENTS || args.len() < 5 { fail .Usage }
+    let first = 4
+    let before = head.height
+    loop {
+        if first == args.len() { break }
+        let count = std.num.min(size,args.len()-first)
+        let payments = Vec<Tx>.new()
+        for i in first..(first+count) { payments.push(read_payment_file(args[i])?) }
+        let b = produce_block(mut accounts,mut coins,head.network,tip,move payments)?
+        store_block(root,b)?
+        head.height = b.height
+        head.hash = b.hash.clone()
+        head.transactions += count
+        tip = move b
+        first += count
+    }
+    commit_head(root,head)?
+    let _ = refresh_objects(root,head,en)
+    let added = head.height-before
+    std.sys.Stdio.write_out(tr(en,"Добавлено блоков: $added\n","Blocks added: $added\n"))?
+}

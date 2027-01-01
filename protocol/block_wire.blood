@@ -1,0 +1,110 @@
+namespace blood_chain
+
+priv const BLOCK_WIRE_MAGIC: str = "BCB1"
+
+priv fn wire_hex(mut out: std.bytes.Bytes, s: str) fails { NodeError } {
+    if !s.is_empty() && !std.enc.is_lower_hex(s) { fail .BadExchange }
+    let bytes = std.enc.hex_decode_vec(s) ?? Vec<u8>.new()
+    if bytes.len()*2 != s.len() { fail .BadExchange }
+    out.push_u64_be(bytes.len())
+    out.push_bytes(bytes)
+}
+
+priv fn wire_num(mut r: std.bytes.Reader) -> u64 fails { NodeError } {
+    let .Some(n) = r.u64_be() else { fail .BadExchange }
+    n
+}
+
+priv fn wire_read(mut r: std.bytes.Reader, limit: u64) -> Vec<u8> fails { NodeError } {
+    let n = wire_num(mut r)?
+    if n > limit { fail .BadExchange }
+    let .Some(bytes) = r.take(n) else { fail .BadExchange }
+    bytes.to_vec()
+}
+
+priv fn wire_text(mut r: std.bytes.Reader, limit: u64) -> str fails { NodeError } {
+    let bytes = wire_read(mut r,limit)?
+    let .Ok(s) = try std.text.from_utf8_slice(bytes) else { fail .BadExchange }
+    s
+}
+
+priv fn wire_pack(batch: BlockBatch) -> Vec<u8> fails { NodeError } {
+    let out = std.bytes.Bytes.new()
+    out.push_str(BLOCK_WIRE_MAGIC)
+    wire_hex(mut out,batch.network)?
+    wire_hex(mut out,batch.genesis)?
+    out.push_u64_be(batch.blocks.len())
+    for b in batch.blocks {
+        out.push_u64_be(b.height)
+        wire_hex(mut out,b.parent)?
+        field(mut out,b.data)
+        wire_hex(mut out,b.hash)?
+        wire_hex(mut out,b.state_root)?
+        wire_hex(mut out,b.objects_root)?
+        out.push_u64_be(b.txs.len())
+        for tx in b.txs {
+            wire_hex(mut out,tx.network)?
+            wire_hex(mut out,tx.sender)?
+            wire_hex(mut out,tx.recipient)?
+            out.push_u64_be(tx.amount)
+            out.push_u64_be(tx.nonce)
+            wire_hex(mut out,tx.pk)?
+            wire_hex(mut out,tx.ek)?
+            wire_hex(mut out,tx.memo)?
+            wire_hex(mut out,tx.signature)?
+            out.push_u64_be(tx.inputs.len())
+            for input in tx.inputs {
+                wire_hex(mut out,input.id)?
+                out.push_u64_be(input.version)
+            }
+        }
+        if out.len() > MAX_EXCHANGE_BYTES { fail .BadExchange }
+    }
+    out.into_vec()
+}
+
+priv fn wire_unpack(raw: [u8]) -> BlockBatch fails { NodeError } {
+    if raw.len() < 4 || raw.len() > MAX_EXCHANGE_BYTES || !std.crypto.ct_eq(raw[..4],BLOCK_WIRE_MAGIC) {
+        fail .BadExchange
+    }
+    let r = std.bytes.Reader.new(raw[4..])
+    let network = std.enc.hex_str(wire_read(mut r,32)?)
+    let genesis = std.enc.hex_str(wire_read(mut r,32)?)
+    let count = wire_num(mut r)?
+    if count == 0 || count > MAX_EXCHANGE_BLOCKS { fail .BadExchange }
+    let blocks = Vec<Block>.new()
+    for i in 0..count {
+        let height = wire_num(mut r)?
+        let parent = std.enc.hex_str(wire_read(mut r,32)?)
+        let data = wire_text(mut r,MAX_BLOCK_DATA_BYTES)?
+        let hash = std.enc.hex_str(wire_read(mut r,32)?)
+        let state_root = std.enc.hex_str(wire_read(mut r,32)?)
+        let objects_root = std.enc.hex_str(wire_read(mut r,32)?)
+        let count_tx = wire_num(mut r)?
+        if count_tx > MAX_BLOCK_PAYMENTS { fail .BadExchange }
+        let txs = Vec<Tx>.new()
+        for j in 0..count_tx {
+            let tx_net = std.enc.hex_str(wire_read(mut r,32)?)
+            let sender = std.enc.hex_str(wire_read(mut r,32)?)
+            let recipient = std.enc.hex_str(wire_read(mut r,32)?)
+            let amount = wire_num(mut r)?
+            let nonce = wire_num(mut r)?
+            let pk = std.enc.hex_str(wire_read(mut r,1952)?)
+            let ek = std.enc.hex_str(wire_read(mut r,1184)?)
+            let memo = std.enc.hex_str(wire_read(mut r,1628)?)
+            let signature = std.enc.hex_str(wire_read(mut r,3309)?)
+            let n = wire_num(mut r)?
+            if n > 64 { fail .BadExchange }
+            let inputs = Vec<CoinInput>.new()
+            for k in 0..n {
+                let id = std.enc.hex_str(wire_read(mut r,32)?)
+                let version = wire_num(mut r)?
+                inputs.push(CoinInput { id, version })
+            }
+            txs.push(Tx { network: tx_net, sender, recipient, amount, nonce, pk, ek, memo, signature, inputs })
+        }
+        blocks.push(Block { height, parent, data, hash, state_root, objects_root, txs })
+    }
+    if !r.is_empty() { fail .BadExchange }
+    BlockBatch { format: 1, network, genesis, blocks }
+}

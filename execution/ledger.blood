@@ -57,7 +57,17 @@ priv fn prepare_execution(state: Map<str,Account>, coins: Map<str,Vec<CoinObject
 
 priv fn execute_objects(mut state: Map<str,Account>, mut coins: Map<str,Vec<CoinObject>>, network: str, previous: Block, block: Block)
     needs { BlockHash, Signatures } fails { ChainError } {
+    if !previous.state_root.is_empty() && block.state_root.is_empty() { fail .WrongStateRoot }
     let effects = prepare_execution(state,coins,network,previous,block)?
+    if block.state_root.is_empty() != block.objects_root.is_empty() { fail .WrongStateRoot }
+    if !block.state_root.is_empty() {
+        let (expected_state,expected_objects) = state_commitment(state,coins,effects)
+        if block.state_root != expected_state || block.objects_root != expected_objects { fail .WrongStateRoot }
+    }
+    apply_effects(mut state,mut coins,effects)
+}
+
+priv fn apply_effects(mut state: Map<str,Account>, mut coins: Map<str,Vec<CoinObject>>, effects: BlockEffects) {
     for addr in effects.balances.keys_view() {
         state.insert(addr.clone(),account(effects.balances,addr))
     }
@@ -95,6 +105,8 @@ pub fn validate_chain(chain: Vec<Block>, network: str) -> bool needs { BlockHash
     let result = try replay(chain, network)
     result.is_ok()
 }
+
+
 
 
 

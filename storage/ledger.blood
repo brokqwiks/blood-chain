@@ -8,7 +8,7 @@ struct LedgerFile {
 }
 
 @derive(Copy, Show, Eq)
-enum NodeError { Missing, Initialized, Busy, BadFormat, MissingBlock, MissingTx, BadHeight, BadId, NoHome, Rejected, BadObjectDb, ObjectsBehind, MissingObject, InvalidObjectProof, BadSnapshot, BadExchange }
+enum NodeError { Missing, Initialized, Busy, BadFormat, MissingBlock, MissingTx, BadHeight, BadId, NoHome, Rejected, BadObjectDb, ObjectsBehind, MissingObject, InvalidObjectProof, BadSnapshot, BadExchange, HistoryPruned, ExchangeTimeout }
 
 priv fn node_home() -> str needs { std.sys.Env } fails { NodeError } {
     let custom = std.sys.Env.var("BLOOD_CHAIN_HOME") ?? ""
@@ -80,6 +80,8 @@ priv fn writer_active(file: str) -> bool needs { std.sys.Fs } fails { std.sys.Io
     std.sys.Fs.Lock.release(move lock)
     false
 }
+
+
 
 
 
